@@ -13,8 +13,8 @@ using System.Runtime.InteropServices;
 
 [assembly: System.Reflection.AssemblyTitle("Raphael Sensei")]
 [assembly: System.Reflection.AssemblyProduct("Raphael Sensei")]
-[assembly: System.Reflection.AssemblyInformationalVersion("0.1.0-beta.8")]
-[assembly: System.Reflection.AssemblyVersion("0.1.0.16")]
+[assembly: System.Reflection.AssemblyInformationalVersion("0.1.0-beta.9")]
+[assembly: System.Reflection.AssemblyVersion("0.1.0.17")]
 partial class Shelf : Form {
     const string Brand="Raphael Sensei";
     static readonly string home=AppDomain.CurrentDomain.BaseDirectory;
@@ -173,6 +173,8 @@ partial class Shelf : Form {
             if(settings.TryGetValue("lettering",out value)&&Convert.ToString(value)=="classic")lettering.SelectedIndex=1;
         }
         StyleLibrary();
+        AttachDeleteMenu(titles,true);
+        AttachDeleteMenu(chapters,false);
         phone.Click+=(s,e)=>Safe(Pair);
         sortButton.Click+=(s,e)=>Safe(()=>{
             var old=Choice;
@@ -203,6 +205,55 @@ partial class Shelf : Form {
         if(!File.Exists(Path.Combine(root,"desktop.mjs")))throw new IOException("Extract the Raphael Sensei Windows ZIP and run 01_Setup.cmd first.");
         Directory.CreateDirectory(books);
         LoadBooks(null);
+    }
+    void AttachDeleteMenu(ListBox list,bool series){
+        var menu=new ContextMenuStrip{ShowImageMargin=false,Font=Font};
+        var item=menu.Items.Add(series?"Delete series...":"Delete chapter...");
+        item.Padding=new Padding(8,6,8,6);
+        list.Disposed+=(s,e)=>menu.Dispose();
+        Action<int,Point> open=(index,location)=>{
+            if(index<0||index>=list.Items.Count)return;
+            list.SelectedIndex=index;
+            list.Focus();
+            item.Tag=list.SelectedItem;
+            menu.Show(list,location);
+        };
+        list.MouseUp+=(s,e)=>{
+            if(e.Button!=MouseButtons.Right)return;
+            int i=list.IndexFromPoint(e.Location);
+            if(i>=0&&list.GetItemRectangle(i).Contains(e.Location))open(i,e.Location);
+        };
+        list.KeyDown+=(s,e)=>{
+            if((e.KeyCode==Keys.Apps||e.KeyData==(Keys.Shift|Keys.F10))&&list.SelectedIndex>=0){
+                e.SuppressKeyPress=true;
+                var r=list.GetItemRectangle(list.SelectedIndex);
+                open(list.SelectedIndex,new Point(r.Left+12,r.Top+12));
+            }
+        };
+        item.Click+=(s,e)=>Safe(()=>{
+            if(item.Tag!=null&&item.Tag==list.SelectedItem)DeleteSelection(series);
+        });
+    }
+    void DeleteSelection(bool series){
+        if(busy||jobs.Count>0||openingFolder||suggesting||updating||host!=null){
+            MessageBox.Show(this,"Finish the current tasks and stop phone sharing before deleting.",Brand);
+            return;
+        }
+        var book=Selected;
+        var chapter=Choice;
+        if(book==null||(!series&&chapter==null))return;
+        var id=Path.GetFileName(book.Folder);
+        var action=series?"deleteSeries":"deleteChapter";
+        var page=series?null:Path.GetFileName(chapter.Files[0]);
+        var title=book.Title+(series?"":"\n"+chapter.Title);
+        var preview=SeriesCommand(new {id,action,page});
+        if(MessageBox.Show(this,"Permanently delete the following "+(series?"series":"chapter")+"?\n\n"+
+            title+"\n\n"+preview["description"]+"\n\nThis skips the Recycle Bin and cannot be undone.",
+            series?"Delete series":"Delete chapter",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,
+            MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+        try{SeriesCommand(new {id,action,page,confirm=preview["token"]});}
+        finally{LoadBooks(series?null:book.Folder);}
+        status.Text=(series?"Series":"Chapter")+" permanently deleted.";
     }
     void LoadBooks(string preferred){
         titles.Items.Clear();
@@ -253,15 +304,17 @@ partial class Shelf : Form {
         var numbers=Numbers(Selected.Folder);
         var groups=Directory.GetFiles(dir,"*.png")
             .Where(f=>Regex.IsMatch(f,@"-(quality|fast)\.png$"))
-            .OrderBy(f=>SortKey(Path.GetFileName(f))).GroupBy(GroupName).OrderBy(g=>ChapterKey(g.Key,numbers),StringComparer.Ordinal).AsEnumerable();
+            .OrderBy(f=>SortKey(Path.GetFileName(f))).GroupBy(f=>new {
+                Name=GroupName(f),Archive=Regex.Match(Path.GetFileName(f),@"-([0-9a-f]{12})-\d{4}-[0-9a-f]{7}-(quality|fast)\.png$").Groups[1].Value
+            }).OrderBy(g=>ChapterKey(g.Key.Name,numbers),StringComparer.Ordinal).AsEnumerable();
         foreach(var group in descending?groups.Reverse():groups.AsEnumerable()){
             var files=group.Select(f=>{
                 var edit=Path.Combine(dir,"edited",Path.GetFileName(f));
                 return File.Exists(edit)?edit:f;
             }).ToArray();
-            var label=ChapterLabel(group.Key,numbers);
-            if(chapters.Items.Cast<Chapter>().Any(c=>c.Title==label))label=group.Key;
-            var key=group.Key.Replace("    (Fast)"," (fast)").Replace("    (Quality)"," (quality)");
+            var label=ChapterLabel(group.Key.Name,numbers);
+            if(chapters.Items.Cast<Chapter>().Any(c=>c.Title==label))label=group.Key.Name+" "+group.Key.Archive;
+            var key=group.Key.Name.Replace("    (Fast)"," (fast)").Replace("    (Quality)"," (quality)");
             Dictionary<string,object> duration;
             var elapsed=durations.TryGetValue(key,out duration)&&duration.ContainsKey("text")?Convert.ToString(duration["text"]):"";
             chapters.Items.Add(new Chapter{Title=label,Files=files,Elapsed=elapsed});

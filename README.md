@@ -148,7 +148,14 @@ Each folder inside `books` can contain the following items. Some appear only aft
 
 ### Remove, restore or move files
 
-Use File Explorer to remove files. Wait for translation to finish. Close the app, editors and any watch window. Back up the series first. Move unwanted files to a folder outside `books` before deleting anything. Reopen the app and check what remains. Keep your backup until you are satisfied.
+Finish queued translations and stop phone sharing. Close any editors and watch windows.
+
+* Right click a translated chapter and choose **Delete chapter**. This removes the selected translation and its edits. If another mode uses the same chapter, the app keeps its source. Deleting the last version also removes matching imports from the library.
+* Right click a series cover or title and choose **Delete series**. This removes all its chapters, series data and everything in its Input and Output folders.
+
+Check the name and files in the confirmation. **Yes permanently deletes them and skips the Recycle Bin.** Choose **No** to cancel. Separate copies outside the library stay in place.
+
+For manual file changes, close the app first and keep a backup.
 
 | Goal | Steps |
 | --- | --- |
