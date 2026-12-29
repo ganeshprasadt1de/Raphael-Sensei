@@ -6,8 +6,8 @@ Raphael Sensei translates Japanese manga into English on Windows. It keeps a sep
 
 1. Close Raphael Sensei. Back up your `books`, `Manga` and `settings.json` if present.
 2. Open the folder containing `desktop.mjs`, `models` and `books`. Older installations may keep these in `MangaLocal`.
-3. Extract the Beta 5 Windows ZIP into that folder. Replace matching application files. The ZIP keeps defaults in `settings.default.json` so your settings and library stay intact.
-4. Open `Raphael-Sensei.exe` inside the updated folder. A working Beta 4 installation can launch straight away. Use `01_Setup.cmd` for missing or damaged components. Choose the modes you already have. Setup verifies existing files before downloading anything missing.
+3. Extract the Beta 6 Windows ZIP into that folder. Replace matching application files. The ZIP keeps defaults in `settings.default.json` so your settings and library stay intact.
+4. Open `Raphael-Sensei.exe` inside the updated folder. A working Beta 5 installation can launch straight away. Use `01_Setup.cmd` for missing or damaged components. Choose the modes you already have. Setup verifies existing files before downloading anything missing.
 5. Select a series. Choose **Output folder** to build chapter images from existing translations. Your reading history, edits and individual pages stay in `books`. Use **Input folder** for new chapters.
 
 ## Install on Windows
@@ -53,9 +53,9 @@ To use your own artwork, put JPEG files named `portrait1.jpg`, `portrait2.jpg` a
 
 ## Your first chapter
 
-1. Open `Raphael-Sensei.exe`. Click a cover or title to open a series. Click **New series**, enter the manga title and click **Create**. Use one series for all volumes of the same story. A separate series keeps unrelated characters and terms apart.
-2. Start with one chapter. Keep a copy of the original. Give each archive a distinct name, such as `Chapter 001.zip` and `Chapter 002.cbz`. A CBZ is a ZIP of comic pages. Number the pages inside each archive in reading order.
-3. Select **Quality** or **Fast**. The app saves the choice when you start. Each mode saves its own pages. Click **Import and translate** and select the files. Hold Ctrl to select several. You can also drag files from File Explorer into the window. Check the series in the confirmation box. Click **OK** to copy the files and start translation. Click **Cancel** if the title is wrong.
+1. Choose **Fast** or **Quality**. Click **Import and translate** or drop files into the window. Choose files from one series at a time.
+2. Check the suggested series. Windows reads ComicInfo.xml when available and otherwise uses the archive name. When idle, it can translate a Japanese title with an installed model. Choose an existing series or edit the suggestion before clicking **Translate**. For individual images, you can also use **New series**.
+3. Give each archive a distinct name such as Chapter 1.1.zip. Number its pages in reading order. To correct a series title or a chapter number, select the chapter and click **Edit names** when the queue is idle. Enter the decimal point explicitly. The app preserves numbers like 423 unless the archive supplies a different number or you correct it.
 4. Watch the messages at the bottom. Keep the app open until it finishes. Choose any series and open a saved chapter while you wait. Click **Activity** for progress. If it stops, check the last message. Earlier files in a batch may already have been copied.
 5. Under **Translated chapters**, double click a chapter or select it and click **Read**. For the next chapter, select the same series and repeat from step 2.
 
@@ -167,7 +167,7 @@ If you used Delete in File Explorer, check the Recycle Bin for a missing file. L
 2. Choose **Phone** at the top of the library. Select the home network adapter and choose **Start sharing**. If Windows asks, allow access on private networks only.
 3. Scan the QR code with the phone camera or open the copied link. Keep the computer awake and the app running.
 4. Tap a cover, pick a chapter and choose **Read chapter**. Swipe to turn pages. Pinch or double tap to zoom. Drag to pan. Tap the center to toggle controls. Hold a finger on the page to open **View**. Open **View** for **Continuous**, **Reset** and the theme. Tap **Refresh** to see new pages.
-5. For uploads, select the series and open **Send to selected series**. Choose ZIP, CBZ, JPEG, PNG or WebP files. Select **Fast** or **Quality**, then **Send and translate**. The computer processes one upload at a time. Check **Activity** on Windows if a job fails.
+5. For uploads, open **Import and translate** and check the suggested series name. Choose ZIP, CBZ, JPEG, PNG or WebP files. Select **Fast** or **Quality**, then **Send and translate**. The computer processes one upload at a time. Check **Activity** on Windows if a job fails.
 6. Choose **Sharing** and **Stop sharing** when finished. Closing the pairing window keeps sharing active. Stopping sharing disconnects readers and discards waiting uploads. Let jobs finish first.
 
 The link grants access to the whole translated library and uploads. HTTP traffic is unencrypted. Keep the link private. Each session has a new link. If the phone cannot connect, check the selected adapter and avoid guest WiFi that isolates devices.

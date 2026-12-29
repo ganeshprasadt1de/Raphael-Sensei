@@ -46,10 +46,11 @@ body.light #options div{background:#edf3ff}#options div{position:absolute;top:ca
 <div class="row"><h2>My library</h2><button id="create">+ New series</button></div><select id="series"></select>
 <section id="openSeries" hidden><header><label for="chapter">Chapter</label><button id="order">Ascending</button></header><select id="chapter"></select>
 <div class="row"><button id="read" class="primary">Read chapter</button></div>
-<details><summary>Send to selected series</summary>
+</section><details><summary>Import and translate</summary>
 <input id="files" type="file" multiple accept=".cbz,.zip,.jpg,.jpeg,.png,.webp" aria-label="Chapter files">
+<label for="destination">Series name</label><input id="destination" maxlength="120" placeholder="Choose files or enter a name">
 <select id="mode" aria-label="Translation mode"><option value="quality">Quality</option><option value="fast">Fast</option></select>
-<button class="primary" id="send">Send and translate</button></details></section>
+<button class="primary" id="send">Send and translate</button></details>
 <div id="jobs" aria-live="polite"></div><div id="covers"></div></main>
 <div id="reader" hidden><nav><button id="back">Library</button><button id="prev" aria-label="Previous">‹</button><b id="count"></b><button id="next" aria-label="Next">›</button><button id="reload" aria-label="Refresh">↻</button>
 <details id="options"><summary>View</summary><div><button id="strip">Continuous</button><button id="fit">Fit width</button><button id="reset">Reset</button><button id="direction">Left to right</button><button id="readerTheme">Light</button></div></details></nav>

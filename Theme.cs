@@ -204,7 +204,7 @@ partial class Shelf {
         chapters.DrawMode=DrawMode.OwnerDrawFixed;chapters.ItemHeight=82;chapters.HorizontalScrollbar=false;
         chapters.BorderStyle=BorderStyle.None;chapters.Font=new Font("Segoe UI",16,FontStyle.Bold,GraphicsUnit.Pixel);
         chapters.DrawItem+=DrawChapter;
-        foreach(var b in new[]{create,read,add,input,output,phone,themeButton,sortButton,queueButton,refresh,run,details}){
+        foreach(var b in new[]{editNames,create,read,add,input,output,phone,themeButton,sortButton,queueButton,refresh,run,details}){
             b.AutoSize=false;b.Padding=Padding.Empty;b.Cursor=Cursors.Hand;
             b.Font=new Font("Segoe UI",14,FontStyle.Bold,GraphicsUnit.Pixel);
             bool primary=b==read||b==add;
@@ -212,7 +212,7 @@ partial class Shelf {
             b.FlatAppearance.MouseOverBackColor=primary?Color.FromArgb(31,68,145):pale;
         }
         create.Text="+  New series";
-        Controls.AddRange(new Control[]{head,create,series,style,titles,lettering,mode,drop,
+        Controls.AddRange(new Control[]{head,editNames,create,series,style,titles,lettering,mode,drop,
             input,run,chapter,phone,themeButton,sortButton,queueButton,refresh,chapters,empty,read,output,details,log,portrait});
         dark=File.Exists(ThemeFile)&&File.ReadAllText(ThemeFile)=="dark";
         updateTheme=()=>{
@@ -227,7 +227,7 @@ partial class Shelf {
             mode.ForeColor=lettering.ForeColor=ink;
             status.BackColor=drop.BackColor=pale;status.ForeColor=empty.ForeColor=log.ForeColor=muted;
             themeButton.Text=dark?"Light":"Dark";
-            foreach(var b in new[]{create,read,add,input,output,phone,themeButton,sortButton,queueButton,refresh,run,details}){
+            foreach(var b in new[]{editNames,create,read,add,input,output,phone,themeButton,sortButton,queueButton,refresh,run,details}){
                 bool primary=b==read||b==add;
                 b.BackColor=primary?teal:surface;b.ForeColor=primary?Color.White:(dark?ink:teal);
                 b.FlatAppearance.BorderColor=primary?teal:edge;b.FlatAppearance.MouseOverBackColor=primary?Color.FromArgb(31,68,145):pale;
@@ -244,6 +244,7 @@ partial class Shelf {
             prev.SetBounds(rail-109,h-66,36,36);next.SetBounds(rail-65,h-66,36,36);
             head.Location=new Point(x,13);create.SetBounds(right-137,18,137,36);
             phone.SetBounds(right-251,18,106,36);themeButton.SetBounds(right-335,18,76,36);
+            editNames.SetBounds(right-113,56,113,26);
             series.Location=new Point(x,60);style.Location=new Point(x,210);
             titles.ColumnWidth=Math.Max(174,span/Math.Max(1,span/174));
             titles.SetBounds(x,84,span,112);

@@ -13,8 +13,8 @@ using System.Runtime.InteropServices;
 
 [assembly: System.Reflection.AssemblyTitle("Raphael Sensei")]
 [assembly: System.Reflection.AssemblyProduct("Raphael Sensei")]
-[assembly: System.Reflection.AssemblyInformationalVersion("0.1.0-beta.5")]
-[assembly: System.Reflection.AssemblyVersion("0.1.0.13")]
+[assembly: System.Reflection.AssemblyInformationalVersion("0.1.0-beta.6")]
+[assembly: System.Reflection.AssemblyVersion("0.1.0.14")]
 partial class Shelf : Form {
     const string Brand="Raphael Sensei";
     static readonly string home=AppDomain.CurrentDomain.BaseDirectory;
@@ -35,6 +35,7 @@ partial class Shelf : Form {
     readonly TextBox log=new TextBox();
     readonly Button read=ActionButton("Read",true);
     readonly Button add=ActionButton("Import and translate",true);
+    readonly Button editNames=ActionButton("Edit names");
     readonly Button create=ActionButton("New series");
     readonly Button run=ActionButton("Translate pending");
     readonly Button output=ActionButton("Output folder");
@@ -124,6 +125,7 @@ partial class Shelf : Form {
         FormClosed+=(s,e)=>StopPhone();
         titles.SelectedIndexChanged+=(s,e)=>Safe(Reload);
         chapters.SelectedIndexChanged+=(s,e)=>read.Enabled=Choice!=null;
+        editNames.Click+=(s,e)=>Safe(EditNames);
         create.Click+=(s,e)=>Safe(NewSeries);
         add.Click+=(s,e)=>Safe(Pick);
         run.Click+=(s,e)=>Safe(()=>Translate(new string[0]));
@@ -135,7 +137,7 @@ partial class Shelf : Form {
         chapters.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Enter)Safe(Read);};
         AllowDrop=true;
         DragEnter+=(s,e)=>e.Effect=e.Data.GetDataPresent(DataFormats.FileDrop)?DragDropEffects.Copy:DragDropEffects.None;
-        DragDrop+=(s,e)=>Safe(()=>Translate((string[])e.Data.GetData(DataFormats.FileDrop)));
+        DragDrop+=(s,e)=>Safe(()=>ImportFiles((string[])e.Data.GetData(DataFormats.FileDrop)));
         FormClosing+=(s,e)=>{if(busy){e.Cancel=true;MessageBox.Show("Translation is running. Please wait until it finishes.");}};
         if(!File.Exists(Path.Combine(root,"desktop.mjs")))throw new IOException("Extract the Raphael Sensei Windows ZIP and run 01_Setup.cmd first.");
         Directory.CreateDirectory(books);
@@ -178,24 +180,25 @@ partial class Shelf : Form {
         var old=Choice;
         ClearCovers();chapters.Items.Clear();
         read.Enabled=false;
-        input.Enabled=run.Enabled=Selected!=null;
+        editNames.Enabled=input.Enabled=run.Enabled=Selected!=null;
         output.Enabled=Selected!=null;
-        if(!busy)status.Text=Selected==null?"Create a series to start.":"Drop a ZIP, CBZ or image here to translate it.";
+        if(!busy)status.Text=Selected==null?"Drop a ZIP, CBZ or image to start.":"Drop a ZIP, CBZ or image here to translate it.";
         if(Selected==null)return;
         var dir=Path.Combine(Selected.Folder,"output");
         if(!Directory.Exists(dir))return;
         var durations=new Dictionary<string,Dictionary<string,object>>();
         var clock=Path.Combine(dir,"chapter-times.json");
         if(File.Exists(clock))try{durations=json.Deserialize<Dictionary<string,Dictionary<string,object>>>(File.ReadAllText(clock));}catch(Exception){}
+        var numbers=Numbers(Selected.Folder);
         var groups=Directory.GetFiles(dir,"*.png")
             .Where(f=>Regex.IsMatch(f,@"-(quality|fast)\.png$"))
-            .OrderBy(f=>SortKey(Path.GetFileName(f))).GroupBy(GroupName);
+            .OrderBy(f=>SortKey(Path.GetFileName(f))).GroupBy(GroupName).OrderBy(g=>ChapterKey(g.Key,numbers),StringComparer.Ordinal).AsEnumerable();
         foreach(var group in descending?groups.Reverse():groups.AsEnumerable()){
             var files=group.Select(f=>{
                 var edit=Path.Combine(dir,"edited",Path.GetFileName(f));
                 return File.Exists(edit)?edit:f;
             }).ToArray();
-            var label=Regex.Replace(group.Key,@"^.*?(?:^|[ _.-])(?:chapter|ch)[ _.-]*(\d[\d._-]*)    \(", "Chapter $1    (",RegexOptions.IgnoreCase);
+            var label=ChapterLabel(group.Key,numbers);
             if(chapters.Items.Cast<Chapter>().Any(c=>c.Title==label))label=group.Key;
             var key=group.Key.Replace("    (Fast)"," (fast)").Replace("    (Quality)"," (quality)");
             Dictionary<string,object> duration;
@@ -210,6 +213,88 @@ partial class Shelf : Form {
             if(Choice==null)chapters.SelectedIndex=descending?0:chapters.Items.Count-1;
         }
     }
+    static Dictionary<string,string> SeriesCommand(object request){
+        var start=new ProcessStartInfo(Path.Combine(root,@"runtime\node-v24.24.0-win-x64\node.exe"),"lib/series.mjs"){
+            WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,
+            RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
+        var serializer=new JavaScriptSerializer();
+        using(var p=Process.Start(start)){
+            var error=p.StandardError.ReadToEndAsync();
+            var bytes=Encoding.UTF8.GetBytes(serializer.Serialize(request));
+            p.StandardInput.BaseStream.Write(bytes,0,bytes.Length);
+            p.StandardInput.Close();
+            var result=p.StandardOutput.ReadToEnd().Trim();
+            p.WaitForExit();
+            if(p.ExitCode!=0)throw new IOException(error.Result.Trim());
+            return serializer.Deserialize<Dictionary<string,string>>(result.Split('\n').Last());
+        }
+    }
+    static string Stem(string group){
+        int end=group.LastIndexOf("    (",StringComparison.Ordinal);
+        return end<0?group:group.Substring(0,end);
+    }
+    static string ChapterNumber(string group,Dictionary<string,string> numbers){
+        string stem=Stem(group),n;
+        if(numbers.TryGetValue(stem,out n))return n;
+        return Regex.Match(stem,@"(?:^|[ _.-])(?:chapter|ch)[ _.-]*(\d+(?:[.,_]\d+)*)$",RegexOptions.IgnoreCase).Groups[1].Value.Replace(',','.').Replace('_','.');
+    }
+    static string ChapterLabel(string group,Dictionary<string,string> numbers){
+        var n=ChapterNumber(group,numbers);
+        return n==""?group:"Chapter "+n+group.Substring(Stem(group).Length);
+    }
+    static Dictionary<string,string> Numbers(string folder){
+        var info=json.Deserialize<Dictionary<string,object>>(File.ReadAllText(Path.Combine(folder,"series.json")));
+        return info.ContainsKey("chapterNumbers")?json.Deserialize<Dictionary<string,string>>(json.Serialize(info["chapterNumbers"])):new Dictionary<string,string>();
+    }
+    static string ChapterKey(string group,Dictionary<string,string> numbers){
+        var n=ChapterNumber(group,numbers);
+        return n==""?"~"+SortKey(group):SortKey(n)+" "+group;
+    }
+    void EditNames(){
+        var book=Selected;
+        if(book==null)return;
+        if(busy||openingFolder){MessageBox.Show("Wait for the queue and folder exports to finish before renaming.");return;}
+        var group=Choice==null?"":GroupName(Choice.Files[0]);
+        using(var dialog=new Form{Text="Edit names",Icon=Icon,Font=Font,BackColor=BackColor,ForeColor=ink,ClientSize=new Size(440,218),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){
+            var field=new TextBox{Text=book.Title,Left=18,Top=36,Width=400,MaxLength=120,BackColor=surface,ForeColor=ink};
+            var number=new TextBox{Left=18,Top=106,Width=180,MaxLength=24,Text=ChapterNumber(group,Numbers(book.Folder)),Enabled=group!=""&&Stem(group)!="Loose pages",BackColor=surface,ForeColor=ink};
+            var ok=ActionButton("Save",true);ok.Location=new Point(18,158);ok.DialogResult=DialogResult.OK;
+            dialog.Controls.AddRange(new Control[]{new Label{Text="Series name",AutoSize=true,Top=9,Left=18},field,new Label{Text="Selected chapter number",AutoSize=true,Top=78,Left=18},number,ok});
+            dialog.AcceptButton=ok;
+            if(dialog.ShowDialog(this)!=DialogResult.OK||busy)return;
+            var title=field.Text.Trim();
+            if(titles.Items.Cast<Series>().Any(s=>s.Folder!=book.Folder&&String.Equals(s.Title,title,StringComparison.OrdinalIgnoreCase)))throw new IOException("That series name is already in use.");
+            SeriesCommand(new {id=Path.GetFileName(book.Folder),title=title,stem=number.Enabled?Stem(group):"",number=number.Text.Trim().Replace(',','.')});
+            var saved=Choice==null?null:Choice.Files[0];
+            LoadBooks(book.Folder);
+            if(saved!=null)chapters.SelectedItem=chapters.Items.Cast<Chapter>().FirstOrDefault(c=>c.Files.Contains(saved))??Choice;
+            PrepareFolder(book.Folder,"output");
+        }
+    }
+    bool suggesting;
+    async void ImportFiles(string[] files){
+        if(files.Length==0||suggesting)return;
+        suggesting=true;
+        var initial=Selected;
+        try{
+            var file=files[0];bool translate=!busy;
+            status.Text="Reading series name...";
+            var info=await System.Threading.Tasks.Task.Run(()=>SeriesCommand(new {file=file,translate=translate}));
+            if(IsDisposed)return;
+            using(var dialog=new Form{Text="Import and translate",Icon=Icon,Font=Font,BackColor=BackColor,ForeColor=ink,ClientSize=new Size(480,164),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){
+                var field=new ComboBox{Left=16,Top=42,Width=446,MaxLength=120,BackColor=surface,ForeColor=ink};
+                foreach(Series s in titles.Items)field.Items.Add(s.Title);
+                field.Text=String.IsNullOrWhiteSpace(info["title"])?(initial==null?"":initial.Title):info["title"];
+                var ok=ActionButton(busy?"Queue":"Translate",true);ok.Location=new Point(16,98);ok.DialogResult=DialogResult.OK;
+                dialog.Controls.AddRange(new Control[]{new Label{Text="Choose or enter a series for "+files.Length+(files.Length==1?" file":" files"),Left=16,Top=12,AutoSize=true},field,ok});
+                dialog.AcceptButton=ok;
+                if(dialog.ShowDialog(this)!=DialogResult.OK||field.Text.Trim()=="")return;
+                ChooseSeries(field.Text.Trim(),info.ContainsKey("source")?info["source"]:"");
+                Translate(files,Selected);
+            }
+        }catch(Exception e){if(!IsDisposed)MessageBox.Show(e.Message);}
+        finally{suggesting=false;if(!IsDisposed&&!busy)Reload();}
+    }
     void NewSeries(){
         using(var dialog=new Form{Icon=this.Icon,Text=Brand+"   /   New series",Font=Font,ClientSize=new Size(440,136),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){
             dialog.BackColor=BackColor;dialog.ForeColor=ink;
@@ -219,6 +304,10 @@ partial class Shelf : Form {
             if(dialog.ShowDialog(this)!=DialogResult.OK)return;
             var title=field.Text.Trim();
             if(title=="")return;
+            ChooseSeries(title,"");
+        }
+    }
+    void ChooseSeries(string title,string source){
             foreach(Series existing in titles.Items)
                 if(String.Equals(existing.Title,title,StringComparison.OrdinalIgnoreCase)){titles.SelectedItem=existing;return;}
             var slug=Regex.Replace(title.Normalize(NormalizationForm.FormKD).ToLowerInvariant(),"[^a-z0-9]+","-").Trim('-');
@@ -226,12 +315,11 @@ partial class Shelf : Form {
             string hash;
             using(var sha=SHA256.Create())hash=BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(title))).Replace("-","").ToLowerInvariant().Substring(0,7);
             var dir=Path.Combine(books,slug.Substring(0,Math.Min(42,slug.Length))+"-"+hash);
-            if(Directory.Exists(dir))throw new IOException("That series folder already exists.");
+            var seed=dir;for(int n=2;Directory.Exists(dir);n++)dir=seed+"-"+n;
             foreach(var name in new[]{"input","output","corrections"})Directory.CreateDirectory(Path.Combine(dir,name));
-            File.WriteAllText(Path.Combine(dir,"series.json"),json.Serialize(new {title=title,notes="",glossary=new {},approved=new {},soundEffects=new {}}));
+            File.WriteAllText(Path.Combine(dir,"series.json"),json.Serialize(new {title=title,importName=source,notes="",glossary=new {},approved=new {},soundEffects=new {}}));
             LoadBooks(dir);
             PrepareFolder(dir,"input");
-        }
     }
     static string PrepareFolder(string folder,string name){
         string node=Path.Combine(root,@"runtime\node-v24.24.0-win-x64\node.exe");
@@ -264,7 +352,7 @@ partial class Shelf : Form {
     }
     void Pick(){
         using(var d=new OpenFileDialog{Multiselect=true,Filter="Chapters and pages|*.zip;*.cbz;*.jpg;*.jpeg;*.png;*.webp"}){
-            if(d.ShowDialog(this)==DialogResult.OK)Translate(d.FileNames);
+            if(d.ShowDialog(this)==DialogResult.OK)ImportFiles(d.FileNames);
         }
     }
     sealed class Job {
@@ -639,10 +727,11 @@ partial class Shelf : Form {
         var folder=Selected.Folder;
         var dir=Path.Combine(folder,"output");
         var suffix=pages[0].EndsWith("-fast.png")?"-fast.png":"-quality.png";
+        var numbers=Numbers(folder);
         Func<string[]> scanPages=()=>Directory.GetFiles(dir,"*.png")
             .Where(f=>f.EndsWith(suffix))
             .OrderBy(f=>SortKey(Path.GetFileName(f)))
-            .GroupBy(GroupName).SelectMany(g=>g)
+            .GroupBy(GroupName).OrderBy(g=>ChapterKey(g.Key,numbers),StringComparer.Ordinal).SelectMany(g=>g)
             .Select(f=>{var edited=Path.Combine(dir,"edited",Path.GetFileName(f));return File.Exists(edited)?edited:f;}).ToArray();
         var marker=Path.Combine(folder,"reading.txt");
         var last=File.Exists(marker)?File.ReadAllText(marker):"";
@@ -702,7 +791,7 @@ partial class Shelf : Form {
                     first=index;end=index+1;
                     while(first>0&&GroupName(pages[first-1])==group)first--;
                     while(end<pages.Length&&GroupName(pages[end])==group)end++;
-                    view.Text=Brand+"   /   "+title+"   /   "+group;
+                    view.Text=Brand+"   /   "+title+"   /   "+ChapterLabel(group,numbers);
                 }
                 count.Text=(index-first+1)+" / "+(end-first);
                 prev.Enabled=index>0;next.Enabled=index<pages.Length-1;

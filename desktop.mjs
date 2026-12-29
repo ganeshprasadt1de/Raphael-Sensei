@@ -26,6 +26,14 @@ function add(file){
     if(fs.statSync(dest).size===size&&digest(file)===digest(dest))return;
     throw Error('A different file already has this name. Rename the new file first. '+path.basename(file));
   }
+  if(/\.(zip|cbz)$/i.test(file)){
+    const peers=fs.readdirSync(input,{withFileTypes:true}).filter(e=>e.isFile()&&/\.(zip|cbz)$/i.test(e.name))
+      .map(e=>path.join(input,e.name)).filter(f=>fs.statSync(f).size===size)
+    if(peers.length){
+      const hash=digest(file)
+      if(peers.some(f=>digest(f)===hash))return false
+    }
+  }
   const temp=path.join(folder,'.import-'+process.pid);
   fs.copyFileSync(file,temp,fs.constants.COPYFILE_EXCL);
   try {fs.renameSync(temp,dest);} finally {fs.rmSync(temp,{force:true});}
@@ -42,7 +50,7 @@ try{
   const imported=new Set();
   for(const file of files){
     const existed=fs.existsSync(path.join(input,path.basename(file)));
-    add(file);
+    if(add(file)===false)continue;
     if(/\.(zip|cbz)$/i.test(file)){
       try {importChapters(input,path.basename(file),undefined,cache);imported.add(path.basename(file));}
       catch(error){
