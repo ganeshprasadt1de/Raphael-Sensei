@@ -193,6 +193,10 @@ The app uses `adm-zip` for archives and `@napi-rs/canvas` for images and letteri
 
 Index Translate drafts the English. Quality mode uses Qwen3 VL to check the draft against the page. Magi matches visible characters to text. Fast replaces familiar sounds when the reading is clear. Quality compares crops at several sizes and angles. It looks for detached strokes and voicing marks before repairing the background. The reviewer checks the English lettering against the source. Uncertain effects can stay in Japanese. LaMa estimates what was behind the original lettering. Names, speakers, implied subjects and artwork can still be wrong. Check important passages against the original.
 
+The desktop app processes one chapter at a time. Open a chapter as soon as its first page appears. Choose **Refresh** in the reader to load later pages.
+
+Quality reads the chapter and prepares drafts before visual review. It can split long chapters when memory or disk space runs low. Fast can read the next page while it translates the current one. Both modes save pages in order. The app chooses how much work to overlap based on the computer.
+
 Setup can install a CUDA runtime for supported NVIDIA drivers. The Vulkan reviewer is also available. If the computer feels slow, set `overlapDraft`, `overlapTracking` and `overlapRepair` to `false` in `settings.json`. Restart the app after editing the file.
 
 ## Data and licenses

@@ -38,18 +38,19 @@ try{
   if(mode==='quality'&&settings.review&&!fs.existsSync(reviewerFile({localCUDA:localCUDA(settings)})))missing.push('visual reviewer');
   if(missing.length)throw Error('Run 01_Setup.cmd and choose '+(mode==='fast'?'3 for Fast':'2 for Quality')+'. Missing: '+missing.join(', '));
   const files=JSON.parse(fs.readFileSync(0,'utf8').replace(/^\uFEFF/,''));
+  const imported=new Set();
   for(const file of files){
     const existed=fs.existsSync(path.join(input,path.basename(file)));
     add(file);
     if(/\.(zip|cbz)$/i.test(file)){
-      try {importChapters(input,path.basename(file));}
+      try {importChapters(input,path.basename(file));imported.add(path.basename(file));}
       catch(error){
         if(!existed)fs.unlinkSync(path.join(input,path.basename(file)));
         throw error;
       }
     }
   }
-  importChapters(input);
+  importChapters(input,undefined,imported);
   const preset=process.argv[3];
   if(settings.profile!==mode||settings.lettering!==preset){
     if(['manga','classic'].includes(preset))settings.lettering=preset;

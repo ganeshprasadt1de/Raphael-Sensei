@@ -1,3 +1,4 @@
+import {cropReader,trackingWorkers} from './lib/review-work.mjs'
 import {duration} from './lib/duration.mjs'
 import {inferTerms,useTerms} from './lib/terms.mjs'
 import {Magi} from './lib/magi.mjs'
@@ -8,6 +9,7 @@ import {localCUDA,reviewerFile} from './lib/accelerator.mjs'
 import {guardReviewOrder} from './lib/continuity.mjs'
 import {recoverText,splitBalloons} from './lib/recover-text.mjs'
 import {reread,readingVersion} from './lib/reread.mjs'
+import {RepairProcess} from './lib/repair-process.mjs'
 import {canOverlap,prepareRepair,useRepair} from './lib/prepaint.mjs'
 import {inspectEffects,proofEffects} from './lib/effect-review.mjs'
 import {captions,motion} from './lib/captions.mjs'
@@ -34,6 +36,7 @@ import {parseArgs} from 'node:util';
 import {execFileSync} from 'node:child_process';
 import {makePage,Vision} from './lib/vision.mjs';
 import {clean} from './lib/cleanup.mjs';
+import {FastWorker} from './lib/fast-worker.mjs'
 import {Translator} from './lib/translator.mjs';
 import {appName,pageFormat} from './lib/app.mjs';
 import {Story,readJSON,writeJSON} from './lib/story.mjs';
@@ -105,7 +108,7 @@ function pageLabel(files){
   return prefix+path.parse(files[0]).name+(files.length>1?'-joined':'');
 }
 let savedCount=0,jobTotal=0;
-async function prepare(files) {
+async function prepare(files,deferStory=false) {
   const id=idFor(files),label=pageLabel(files);
   console.log('Reading',path.basename(files[0]),files.length>1?' + '+(files.length-1)+' part(s)':'');
   const times={},start=performance.now(),page=await makePage(files);
@@ -132,12 +135,18 @@ async function prepare(files) {
       times.cacheWrite=seconds(t);
     }
   }
+  const current={files,page,det,id,label,times}
+  return deferStory?current:applyReading(current)
+}
+// A prefetched page must not teach the current page names or corrections.
+function applyReading(current){
+  const {id,det,page}=current
   story.fixes(id,det.blocks);
   for(const b of det.blocks)story.learnReading(b);
   if(!story.reviews.has(id))panelRows(page,det.blocks).forEach((b,i)=>b.order=i);
   det.blocks.sort((a,b)=>a.order-b.order);
   console.log(' ',det.blocks.filter(b=>!b.extra).length,'dialogue blocks,',det.blocks.filter(b=>b.extra).length,'review candidates.');
-  return {files,page,det,id,label,times};
+  return current;
 }
 async function finish(current,next,bench=false){
   const {files,page,det,id,label,times}=current;
@@ -165,15 +174,12 @@ async function finish(current,next,bench=false){
     }
     const layers=session.layers;
     const known=new Set(blocks.filter(b=>b.speaker).map(b=>b.index));
-    if(session.lastReview){
-      const pause=150-(performance.now()-session.lastReview);
-      if(pause>0)await wait(pause);
-    }
+    // ReviewSession waits for the model's confirmed history reset.
+    // A fixed delay here only stalls the next page.
     scene=await review(page,blocks,story,id,{...opts,gpuLayers:layers,session},blocks.some(b=>!b.extra&&/[ぁ-龯]/.test(b.jp))?coming:[]);
     scene.requestedLayers=layers;scene.reviewThreads=session.threads;scene.reviewDevice=session.layers?session.device:'CPU';scene.runtime=reviewerFile(opts);
     guardReviewOrder(blocks,known,story.glossary);
     checkAttribution(blocks,scene,known);
-    if(!scene.cached)session.lastReview=performance.now();
   }
   times.review=seconds(t);t=performance.now();
   const earlier=opts.history?previous(story.boundary?story.runPages:story.pages,id).slice(-80).flatMap(p=>story.dialogue(p)):[];
@@ -189,7 +195,9 @@ async function finish(current,next,bench=false){
   }
   normalizeNames(blocks,story.glossary,opts.keepHonorifics);
   effects(blocks,story.fx,opts);
-  const effectOptions={...opts,visionEngine:vision,tracks:current.tracks,session,gpuLayers:session?.layers};
+  const cropStats={calls:0,reused:0,skipped:0}
+  const effectOptions={...opts,visionEngine:vision,tracks:current.tracks,cropStats,
+    session:session&&cropReader(session,cropStats),gpuLayers:session?.layers};
   if(opts.review&&opts.effects){
     const start=performance.now();
     try{await inspectEffects(page,blocks,story,id,effectOptions,motion);}
@@ -215,6 +223,7 @@ async function finish(current,next,bench=false){
   if(opts.review&&opts.effects){
     const start=performance.now();
     await proofEffects(page,bg,blocks,story,id,effectOptions,strokes);
+    scene.cropStats=cropStats;
     times.effects+=seconds(start);t+=performance.now()-start;
   }
   const canvas=compose(page,bg,blocks,strokes);
@@ -261,6 +270,13 @@ function unprocessed(queue){
     }catch{return true;}
   });
 }
+function warmRepair(count){
+  if(count<4||!vision.parallelPaint||vision.process||os.freemem()<8*1024**3)return
+  try{
+    vision.process=new RepairProcess(vision)
+    vision.process.warm()
+  }catch(e){console.warn('Deferring artwork model startup.',e.message)}
+}
 async function batch(queue){
   if(arg['new-only']&&arg.watch)queue=unprocessed(queue);
   if(!queue.length){console.log('Place PNG, JPEG or WebP pages in '+input);return;}
@@ -272,7 +288,9 @@ async function batch(queue){
     let cursor=0,pending;
     while(cursor<queue.length||pending){
       const group=[],items=[]
-      let kept=0,stream,tracker,painter=Promise.resolve()
+      const trackers=[]
+      const phaseStart=performance.now()
+      let kept=0,stream,painter=Promise.resolve()
       const dir=fs.mkdtempSync(path.join(story.where,'.draft-')),job=path.join(dir,'batch.json');
       try{
         const free=probe(opts)?.free||0;
@@ -284,15 +302,16 @@ async function batch(queue){
         if(budget&&queue.length-cursor>=3&&(!vision.sessions.decoder_model||vision.opts.ocrThreads<=budget)){
           // Overlap one ordered draft stream with OCR. The two large models
           // never share VRAM. Divide the current CPU budget across workers.
-          const split=opts.trackCharacters&&opts.overlapTracking!==false&&budget>=8&&opts.shared>=4&&
-            os.freemem()>=10*1024**3&&hasMagi(modelDir)&&(!vision.sessions.decoder_model||vision.opts.ocrThreads<=budget-4)
-          const slots=split?budget-4:budget
+          // Each Magi worker owns four CPU threads. Keep at least four for OCR.
+          const workers=opts.trackCharacters&&opts.overlapTracking!==false&&opts.shared>=4&&hasMagi(modelDir)
+            ?trackingWorkers(budget,os.freemem(),queue.length-cursor,vision.sessions.decoder_model?vision.opts.ocrThreads:0):0
+          const slots=budget-4*workers
           vision.opts={...opts,threads:Math.min(opts.threads,slots),ocrThreads:slots}
           draftOpts.threads=opts.shared
           writeJSON(job,config)
-          if(split){
+          if(workers){
             prepareCrop(modelDir)
-            tracker=draftStream(here('lib','track-stream.mjs'),job)
+            for(let i=0;i<workers;i++)trackers.push(draftStream(here('lib','track-stream.mjs'),job))
           }
           stream=draftStream(script,job)
         }
@@ -305,12 +324,27 @@ async function batch(queue){
           items.push(item)
           stream?.push(item)
         }
-        // Amortize both model loads when there is room for the page masks.
-        const groupLimit=os.freemem()>=10*1024**3?32:16
-        while((pending||cursor<queue.length)&&group.length<groupLimit&&kept<groupLimit*4*1024**2){
+        // A mask is 4 MiB. Spill excess masks losslessly instead of
+        // restarting both large models halfway through an ordinary chapter.
+        const maskBudget=(os.freemem()>=10*1024**3?128:64)*1024**2
+        const groupLimit=Math.min(128,queue.length)
+        const seen=new Set()
+        let disk=0
+        try{const stat=fs.statfsSync(dir);disk=Math.max(0,stat.bavail*stat.bsize-1024**3)}catch{}
+        while((pending||cursor<queue.length)&&group.length<groupLimit){
+          if(group.length&&(os.freemem()<2*1024**3||kept>=maskBudget&&disk<4*1024**2))break
           const p=pending||await prepare(queue[cursor++]);pending=undefined
-          tracker?.push({id:p.id,files:p.files})
-          kept+=p.det.seg.byteLength
+          if(trackers.length&&!seen.has(p.id)){
+            trackers[seen.size%trackers.length].push({id:p.id,files:p.files})
+            seen.add(p.id)
+          }
+          const mask=p.det.seg
+          if(kept+mask.byteLength>maskBudget){
+            p.maskFile=path.join(dir,group.length+'.mask')
+            fs.writeFileSync(p.maskFile,mask)
+            disk-=mask.byteLength
+            p.det.seg=null
+          }else kept+=mask.byteLength
           p.page=null
           if(opts.nextPage&&group.length)enqueue(group.at(-1),p)
           group.push(p)
@@ -320,12 +354,16 @@ async function batch(queue){
           if(cursor<queue.length)pending=await prepare(queue[cursor++])
           enqueue(group.at(-1),pending)
         }
+        // Release OCR before waiting for the draft, tracking or review.
+        // On demand effect OCR can reopen the smaller recognition sessions.
         const start=performance.now()
+        await vision.close()
         let streamed=false,anchors,tracked=false
         if(stream){
           try{
             const finished=stream.finish().then(()=>true,e=>e)
-            if(tracker)try{await tracker.finish()}catch(e){console.warn('Retrying character recognition.',e.message)}
+            const results=await Promise.allSettled(trackers.map(t=>t.finish()))
+            for(const result of results)if(result.status==='rejected')console.warn('Retrying character recognition.',result.reason.message)
             anchors=await trackGroup(group)
             tracked=true
             const result=await finished
@@ -334,8 +372,6 @@ async function batch(queue){
           }
           catch(e){console.warn('Concurrent draft failed. Retrying in sequence.',e.message)}
         }
-        // Release DirectML buffers before fitting the next model.
-        if(opts.vision==='dml')await vision.close()
         if(!streamed){
           writeJSON(job,{items,...config})
           execFileSync(process.execPath,[script,job],{stdio:'inherit',windowsHide:true})
@@ -352,6 +388,7 @@ async function batch(queue){
         }
         const tracking=performance.now()
         if(!tracked)anchors=await trackGroup(group)
+        console.log('Prepared',group.length,'pages in',seconds(phaseStart),'sec. Tracking workers:',trackers.length)
         for(const p of group)if(p.tracks){
           if(!story.reviews.has(p.id))panelOrder(p.det.blocks,p.tracks.panels)
           p.cast=trackPage(p,{...story.names,...story.glossary})
@@ -368,6 +405,12 @@ async function batch(queue){
         const schedule=async p=>{
           const reload=performance.now();
           if(idFor(p.files)!==p.id)throw Error('Source changed during translation. Run again.');
+          if(p.maskFile){
+            const bytes=fs.readFileSync(p.maskFile)
+            p.det.seg=new Float32Array(bytes.buffer,bytes.byteOffset,bytes.byteLength/4)
+            fs.unlinkSync(p.maskFile)
+            p.maskFile=null
+          }
           p.page=await makePage(p.files);
           p.times.reload=seconds(reload);
 
@@ -391,9 +434,26 @@ async function batch(queue){
           await finish(p,opts.nextPage?(group[i+1]||pending):undefined);
           p.page=null;p.det.seg=null;p.paint=null;
         }
-      }finally{await stream?.stop();await tracker?.stop();await painter;await vision.process?.close();vision.process=null;await session?.close();session=null;fs.rmSync(dir,{recursive:true,force:true})}
+      }finally{await stream?.stop();await Promise.all(trackers.map(t=>t.stop()));await painter;await vision.process?.close();vision.process=null;await session?.close();session=null;fs.rmSync(dir,{recursive:true,force:true})}
     }
     return;
+  }
+  if(vision.prefetchOCR&&queue.length>1){
+    if(queue.length>=4&&!(tx instanceof FastWorker)&&!tx.gen&&!arg.watch){
+      try{tx=new FastWorker(tx)}catch(e){console.warn('Using local drafts.',e.message)}
+    }
+    warmRepair(queue.length)
+    let current=await prepare(queue[0])
+    for(let i=1;i<queue.length;i++){
+      // One OCR operation and one ordered translation at a time.
+      // Settle both before releasing the shared inference sessions.
+      const [saved,read]=await Promise.allSettled([finish(current),prepare(queue[i],true)])
+      if(saved.status==='rejected')throw saved.reason
+      if(read.status==='rejected')throw read.reason
+      current=applyReading(read.value)
+    }
+    await finish(current)
+    return
   }
   let current=await prepare(queue[0]);
   for(let i=0;i<queue.length;i++){
@@ -453,13 +513,17 @@ async function start(){
   }
   configure(opts);
   opts.localCUDA=localCUDA(opts);
-  refreshHardware(opts);
+  const hardware=refreshHardware(opts);
   story=new Story(library,opts.book,{fresh:arg.fresh||arg.benchmark,save:opts.history&&!arg.benchmark});
   fs.mkdirSync(input,{recursive:true});fs.mkdirSync(outDir,{recursive:true});
   if(path.resolve(outDir)===path.resolve(input))throw Error('Choose a different output folder.');
   const ahead=opts.profile==='fast'&&opts.gpu!=='cpu'&&opts.overlapRepair!==false&&opts.threadBudget>=10&&os.freemem()>=6*1024**3;
-  const repair=ahead?Math.min(opts.repairThreads,opts.threadBudget-opts.shared):opts.repairThreads;
-  vision=new Vision(modelDir,{...opts,ocrThreads:opts.ocrThreads,repairThreads:repair});
+  const prefetch=ahead&&opts.overlapDraft!==false&&!arg.benchmark&&opts.vision==='dml'&&opts.threadBudget>=12&&
+    opts.localCUDA&&os.freemem()>=8*1024**3&&hardware.freeWithinTargetMiB>=6000
+  const slots=prefetch?Math.min(opts.ocrThreads,opts.shared):0
+  const repair=ahead?Math.min(opts.repairThreads,opts.threadBudget-opts.shared-slots):opts.repairThreads;
+  vision=new Vision(modelDir,{...opts,threads:slots||opts.threads,ocrThreads:slots||opts.ocrThreads,repairThreads:repair});
+  vision.prefetchOCR=prefetch
   vision.parallelPaint=ahead;
   tx=new Translator(modelDir,ahead?{...opts,threads:opts.shared}:opts);
   if(arg.watch)return monitor();
