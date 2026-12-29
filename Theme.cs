@@ -378,11 +378,31 @@ partial class Shelf {
         var webSearch=new CheckBox{Name="webSearch",Text="Search AniList for covers, titles and names",
             ForeColor=ink,Checked=initialSearch,Bounds=new Rectangle(22,449,496,30)};
         dialog.Controls.Add(webSearch);
-        label(dialog,"Only the series title is sent. Matches are saved for 7 days.",39,480,478,38);
+        bool initialNovel=stored.ContainsKey("novelContext")&&object.Equals(stored["novelContext"],true);
+        var novel=new CheckBox{Name="novelContext",Text="Use Shosetsu Universe for novel names and terms",
+            ForeColor=ink,Checked=initialNovel,Bounds=new Rectangle(22,478,496,24)};
+        dialog.Controls.Add(novel);
+        label(dialog,"Searches send title words. Right click a series to refresh.",39,502,478,23);
+        defaults.Add(()=>novel.Checked=false);
+        saveFields.Add(data=>{
+            if(novel.Checked!=initialNovel)data["novelContext"]=novel.Checked;
+        });
         defaults.Add(()=>webSearch.Checked=false);
         saveFields.Add(data=>{
             if(webSearch.Checked!=initialSearch)data["webSearch"]=webSearch.Checked;
         });
+        string initialFolder=stored.ContainsKey("novelLibrary")?Convert.ToString(stored["novelLibrary"]):"";
+        string folder=initialFolder;
+        var chooseFolder=button("Novel library",338,18,180);
+        Action showFolder=()=>{chooseFolder.Text=folder.Length==0?"Novel library":"Novel library...";};
+        showFolder();
+        chooseFolder.Click+=(s,e)=>{
+            using(var picker=new FolderBrowserDialog{Description="Select your English novel library. Use a series title for each folder or file.",SelectedPath=folder}){
+                if(picker.ShowDialog(dialog)==DialogResult.OK){folder=picker.SelectedPath;showFolder();}
+            }
+        };
+        defaults.Add(()=>{folder="";showFolder();});
+        saveFields.Add(data=>{if(folder!=initialFolder)data["novelLibrary"]=folder;});
         var reset=button("Restore defaults",22,526,151);
         reset.Click+=(s,e)=>{foreach(var restore in defaults)restore();};
         var cancel=button("Cancel",314,526,94);

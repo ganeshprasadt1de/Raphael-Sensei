@@ -73,9 +73,21 @@ To use your own artwork, put JPEG files named `portrait1.jpg`, `portrait2.jpg` a
 
 ### Sound effects
 
+To match books automatically, open **Settings**, choose **Novel library**, select your folder and save. Use the manga series title for the book or its folder. A file can include a volume or chapter number, such as `Northern Crossing Vol 2.epub`. The app reads matching files in place. Shared originals stay in the library when you delete a series.
+
+For a separate copy of full English chapters, right click the series and choose **Novel folder**. Copy your UTF8 text files or unencrypted EPUB books there. Keep your originals elsewhere. Deleting the series permanently deletes this folder too. Remove a file from the folder to stop using it on future translations.
+
+Both modes index quoted dialogue from the local text at the start of translation. A page needs at least two matching names or terms from the manga glossary, cast or AniList. A unique passage can guide wording. The manga takes priority, but adaptations can differ. The app reads up to 16 MiB of text per file and 32 MiB or 100,000 passages per series. Use the volumes relevant to the chapters you are translating.
+
+The first completed search for each series stays on this computer. This includes searches with no match. Right click a series and choose **Refresh context** to update the enabled sources and the AniList cover. The next translation uses the new results. Existing pages stay as translated. Renaming a series starts a new search. If a service is unavailable, the app keeps its saved data.
+
+For optional novel context, open **Settings** and select **Use Shosetsu Universe for novel names and terms**. Save before starting a translation. You can also pass `--novel-context` to `main.mjs`. The option starts off and works in Fast and Quality.
+
+The app checks the Shosetsu Universe directory and reads the recent Asian Hobbyist feed. It matches series titles locally and extracts names and terms from available excerpts. Coverage depends on recent posts. Full chapters come from your local library. The app uses this evidence only when the Japanese spelling and English draft agree closely. Manga readings, glossary entries and your edits take priority. The search runs alongside translation and affects pages processed after the result arrives. Each series caches matches in `.cache/universe-search.json`.
+
 To check titles and character names online, open **Settings**. Select **Search AniList for covers, titles and names** and save. This option starts off. Both modes send only the series title to AniList. The library downloads available series covers in the background. Click **Refresh** to check existing series. If the title has no clear match, the library keeps the first page. The computer and phone use the same local cover. Chapter thumbnails still show the first page. The search runs alongside translation. It applies to pages still being processed when results arrive.
 
-Raphael Sensei checks for a unique title match. A long title can omit its subtitle when the search returns one match. It uses the English title when the Japanese title fills a text block. It checks close spelling variants against the Japanese character name. On title pages, it can separate creator credits from a chapter heading when the names and layout agree. Your corrections and glossary take priority. Open **Activity** to check the search result. Each series stores matches in `.cache/series-search.json` for seven days. You can also enable search for one run with `--web-search` in `main.mjs`.
+Raphael Sensei checks for a unique title match. A long title can omit its subtitle when the search returns one match. It uses the English title when the Japanese title fills a text block. It checks close spelling variants against the Japanese character name. On title pages, it can separate creator credits from a chapter heading when the names and layout agree. Your corrections and glossary take priority. Open **Activity** to check the search result. Each series stores matches in `.cache/series-search.json`. You can also enable search for one run with `--web-search` in `main.mjs`.
 
 Open **Settings** and clear **Translate sound effects** to keep detected sounds in Japanese. Select **Save** before importing a chapter. The setting starts on and applies to new translations in both Fast and Quality. Saved pages keep their existing lettering.
 

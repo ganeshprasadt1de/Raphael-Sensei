@@ -13,8 +13,8 @@ using System.Runtime.InteropServices;
 
 [assembly: System.Reflection.AssemblyTitle("Raphael Sensei")]
 [assembly: System.Reflection.AssemblyProduct("Raphael Sensei")]
-[assembly: System.Reflection.AssemblyInformationalVersion("0.1.0-beta.10")]
-[assembly: System.Reflection.AssemblyVersion("0.1.0.18")]
+[assembly: System.Reflection.AssemblyInformationalVersion("0.1.0-beta.11")]
+[assembly: System.Reflection.AssemblyVersion("0.1.0.19")]
 partial class Shelf : Form {
     const string Brand="Raphael Sensei";
     static readonly string home=AppDomain.CurrentDomain.BaseDirectory;
@@ -210,6 +210,25 @@ partial class Shelf : Form {
     void AttachDeleteMenu(ListBox list,bool series){
         var menu=new ContextMenuStrip{ShowImageMargin=false,Font=Font};
         var item=menu.Items.Add(series?"Delete series...":"Delete chapter...");
+        if(series){
+            var refresh=new ToolStripMenuItem("Refresh context");
+            refresh.Padding=new Padding(8,6,8,6);
+            refresh.Click+=(s,e)=>Safe(()=>{
+                if(item.Tag!=null&&item.Tag==Selected)RefreshContext(Selected);
+            });
+            menu.Items.Insert(0,refresh);
+            var novels=new ToolStripMenuItem("Novel folder");
+            novels.Padding=refresh.Padding;
+            novels.Click+=(s,e)=>Safe(()=>{
+                if(item.Tag==null||item.Tag!=Selected)return;
+                var dir=Path.Combine(Selected.Folder,"Novels");
+                Directory.CreateDirectory(dir);
+                Process.Start(new ProcessStartInfo(dir){UseShellExecute=true});
+                if(!busy)status.Text="Copy English TXT or EPUB files here. They apply to the next translation.";
+            });
+            menu.Items.Insert(1,novels);
+            menu.Items.Insert(2,new ToolStripSeparator());
+        }
         item.Padding=new Padding(8,6,8,6);
         list.Disposed+=(s,e)=>menu.Dispose();
         Action<int,Point> open=(index,location)=>{
@@ -236,7 +255,7 @@ partial class Shelf : Form {
         });
     }
     void DeleteSelection(bool series){
-        if(busy||jobs.Count>0||openingFolder||suggesting||updating||host!=null){
+        if(busy||refreshingContext||jobs.Count>0||openingFolder||suggesting||updating||host!=null){
             MessageBox.Show(this,"Finish the current tasks and stop phone sharing before deleting.",Brand);
             return;
         }
@@ -262,17 +281,60 @@ partial class Shelf : Form {
             return Path.Combine(dir,".cache","cover-"+hash.Substring(0,32)+".jpg");
         }
     }
-    bool checkingCovers,checkAgain;
+    bool checkingCovers,checkAgain,refreshingContext;
+    void RefreshContext(Series book){
+        if(busy||checkingCovers||refreshingContext||updating){
+            MessageBox.Show(this,"Wait for the current task to finish, then refresh again.",Brand);
+            return;
+        }
+        var id=Path.GetFileName(book.Folder);
+        var node=Path.Combine(root,@"runtime\node-v24.24.0-win-x64\node.exe");
+        var worker=new System.ComponentModel.BackgroundWorker();
+        worker.DoWork+=(s,e)=>{
+            var start=new ProcessStartInfo(node,"lib/covers.mjs --refresh "+id){
+                WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true
+            };
+            using(var p=Process.Start(start)){
+                var result=p.StandardOutput.ReadToEnd().Trim();
+                p.WaitForExit();
+                e.Result=result.Length==0?"Could not refresh context.":result;
+            }
+        };
+        worker.RunWorkerCompleted+=(s,e)=>{
+            worker.Dispose();
+            if(IsDisposed||!IsHandleCreated)return;
+            BeginInvoke(new Action(()=>{
+                refreshingContext=false;
+                if(IsDisposed)return;
+                var result=e.Error==null?(string)e.Result:e.Error.Message;
+                var current=titles.Items.Cast<Series>().FirstOrDefault(x=>x.Folder==book.Folder&&x.Title==book.Title);
+                if(current!=null){
+                    var file=CoverFile(current.Folder,current.Title);
+                    var output=Path.Combine(current.Folder,"output");
+                    current.Cover=File.Exists(file)?file:Directory.Exists(output)?Directory.EnumerateFiles(output,"*.png").OrderBy(n=>SortKey(n)).FirstOrDefault():null;
+                    Bitmap old;
+                    if(tiles.TryGetValue(book.Folder,out old)){tiles.Remove(book.Folder);old.Dispose();}
+                    titles.Invalidate();
+                }
+                log.AppendText(book.Title+"   "+result+Environment.NewLine);
+                if(!busy)status.Text=result;
+                if(checkAgain){checkAgain=false;CheckCovers();}
+            }));
+        };
+        refreshingContext=true;
+        status.Text="Refreshing context for "+book.Title+"...";
+        worker.RunWorkerAsync();
+    }
     void CheckCovers(){
         if(!IsHandleCreated||IsDisposed||titles.Items.Count==0||busy)return;
-        if(checkingCovers){checkAgain=true;return;}
+        if(checkingCovers||refreshingContext){checkAgain=true;return;}
         var file=Path.Combine(root,"settings.json");
         var node=Path.Combine(root,@"runtime\node-v24.24.0-win-x64\node.exe");
         if(!File.Exists(file)||!File.Exists(node)||!File.Exists(Path.Combine(root,"lib","covers.mjs")))return;
         try{
             var data=json.Deserialize<Dictionary<string,object>>(File.ReadAllText(file));
             if(!data.ContainsKey("webSearch")||!object.Equals(data["webSearch"],true))return;
-            if(titles.Items.Cast<Series>().All(x=>File.GetLastWriteTimeUtc(CoverFile(x.Folder,x.Title))>DateTime.UtcNow.AddDays(-7)))return;
+            if(titles.Items.Cast<Series>().All(x=>File.Exists(CoverFile(x.Folder,x.Title))))return;
         }catch(Exception e){log.AppendText(e.Message+Environment.NewLine);return;}
         checkingCovers=true;
         var worker=new System.ComponentModel.BackgroundWorker();
@@ -657,7 +719,7 @@ partial class Shelf : Form {
         }else if(line.StartsWith("Translating "))status.Text=activeTitle+"   /   "+line;
         else if(line.StartsWith("No new pages"))line="All pages already have this translation.";
         else if(line.StartsWith("Place PNG"))line="Import a chapter to start translating.";
-        else if(!error&&!line.StartsWith("Series search: ")&&!line.StartsWith("GPU memory: ")&&!line.StartsWith("Hardware: ")&&!line.StartsWith("Translation backend: ")&&!line.StartsWith("Visual review: "))return;
+        else if(!error&&!line.StartsWith("Novel search: ")&&!line.StartsWith("Series search: ")&&!line.StartsWith("GPU memory: ")&&!line.StartsWith("Hardware: ")&&!line.StartsWith("Translation backend: ")&&!line.StartsWith("Visual review: "))return;
         log.AppendText(line+Environment.NewLine);
     }
     sealed class CanvasPage : Panel {
