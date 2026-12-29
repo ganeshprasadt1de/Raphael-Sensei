@@ -9,9 +9,7 @@ import {shortAddresses,voiceExamples,recoverTurns,linkPortraits,resolveSpeakers,
 import {streamBudget,draftStream} from './lib/draft-stream.mjs'
 import {localCUDA,reviewerFile} from './lib/accelerator.mjs'
 import {guardReviewOrder} from './lib/continuity.mjs'
-import {novelIndex,novelNotes} from './lib/novels.mjs'
-import {novelTerms} from './lib/universe.mjs'
-import {roman,recoverText,splitBalloons} from './lib/recover-text.mjs'
+import {recoverText,splitBalloons} from './lib/recover-text.mjs'
 import {reread,readingVersion} from './lib/reread.mjs'
 import {RepairProcess} from './lib/repair-process.mjs'
 import {canOverlap,prepareRepair,useRepair} from './lib/prepaint.mjs'
@@ -53,19 +51,15 @@ import {configure,probe,reviewLayers} from './lib/hardware.mjs'
 const root=import.meta.dirname;
 const here=(...parts)=>path.join(root,...parts);
 const {values:arg,positionals:args}=parseArgs({allowPositionals:true,options:Object.fromEntries(
-  ['novel-context','web-search','no-cast','no-review','join','watch','benchmark','fresh','no-html','no-extra','no-history','cpu','no-lookahead','verify','help','new-only'].map(k=>[k,{type:'boolean'}])
+  ['web-search','no-cast','no-review','join','watch','benchmark','fresh','no-html','no-extra','no-history','cpu','no-lookahead','verify','help','new-only'].map(k=>[k,{type:'boolean'}])
     .concat(['profile','book','library','priority','out','gpu','vision','input','thread-percent'].map(k=>[k,{type:'string'}]))
 )});
 import {preferences,refreshHardware} from './lib/device.mjs'
 const opts=preferences(readJSON(here('settings.json')));
 opts.autoEffects ??= true;
-// Novel evidence is applied after inference. Keep it out of model cache keys.
-const useNovel=arg['novel-context']===true||opts.novelContext===true;
-delete opts.novelContext;
-const novelLibrary=opts.novelLibrary;
-delete opts.novelLibrary;
 const useCatalog=arg['web-search']===true||opts.webSearch===true;
-delete opts.webSearch;
+// Keep obsolete preferences out of inference cache keys after upgrades.
+for(const key of ['webSearch','chapterSearch','novelContext','novelLibrary'])delete opts[key];
 for(const key of ['profile','book','gpu','vision'])if(arg[key])opts[key]=arg[key];
 if(arg['no-review']||opts.profile==='fast')opts.review=false;
 if(arg.cpu){opts.gpu='cpu';opts.vision='cpu';}
@@ -106,7 +100,7 @@ function nvidia(){
   try{return execFileSync('nvidia-smi',['--query-gpu=name,driver_version,memory.total,memory.free','--format=csv,noheader'],{
     encoding:'utf8',timeout:6000,windowsHide:true}).trim();}catch{return 'nvidia-smi unavailable';}
 }
-let story,vision,tx,session,search,novel,passages;
+let story,vision,tx,session,search;
 async function trackGroup(group){
   if(!opts.trackCharacters)return;
   if(!hasMagi(modelDir)){console.warn('Missing Magi files. Character tracking unavailable.');return;}
@@ -201,7 +195,7 @@ async function finish(current,next,bench=false){
     current.paint=prepareRepair({...current,det:{...det,blocks:predicted}},vision,{...opts,cacheDir:story.where,id},story.fx)
       .catch(e=>{console.warn('Retrying artwork repair.',e.message)})
   }
-  if(!current.drafted)await tx.translate(blocks,story.glossary,opts.history,{history,notes:novelNotes(passages,story,blocks,search?.match),next:coming});
+  if(!current.drafted)await tx.translate(blocks,story.glossary,opts.history,{history,notes:story.notes,next:coming});
   times.translate??=seconds(t);t=performance.now();
   let scene;
   if(opts.review){
@@ -257,7 +251,6 @@ async function finish(current,next,bench=false){
     current.webTerms=catalogTerms(search.match,blocks,names,story.reviews.get(id))
     if(Object.keys(current.webTerms).length||blocks.some(b=>b.catalogTitle||b.catalogCredit))current.catalogId=search.match.id
   }
-  if(novel?.match)current.novel=novelTerms(novel.match,blocks,{...names,...search?.match?.names,...current.webTerms},story.reviews.get(id),roman)
   effects(blocks,story.fx,opts);
   const cropStats={calls:0,reused:0,skipped:0}
   const effectOptions={...opts,visionEngine:vision,tracks:current.tracks,cropStats,
@@ -295,8 +288,7 @@ async function finish(current,next,bench=false){
   const relative=path.relative(input,path.dirname(files[0]));
   const chapterFolder=relative&&!relative.startsWith('..')&&!path.isAbsolute(relative)?relative:null;
   const proj={chapterFolder,format:pageFormat,groupingVersion:fixes?.groupingVersion??(fixes?1:2),readingVersion:readingVersion(story.edits.get(id)),id,name,book:opts.book,profile:opts.profile,autoEffects:opts.autoEffects,width:page.width,height:page.height,
-    blocks,strokes,scene,terms:story.glossary,addTerms:fixes?.addTerms||{},historyLinesUsed:history.length,followingLinesUsed:coming.length,network:[useCatalog&&'AniList',useNovel&&'Shosetsu Universe','local inference'].filter(Boolean).join(', '),
-    ...current.novel&&{novel:current.novel},
+    blocks,strokes,scene,terms:story.glossary,addTerms:fixes?.addTerms||{},historyLinesUsed:history.length,followingLinesUsed:coming.length,network:useCatalog?'AniList title search, local inference':'no server or external inference',
     ...current.catalogId&&{catalog:{url:'https://anilist.co/manga/'+current.catalogId,names:current.webTerms}},devices:current.info||tx.info||{model:'approved text only'},vision:vision.backends};
   // Compress independent editor layers in parallel. Keep memory bounded on large pages.
   const parallelPNG=!bench&&opts.html&&page.width*page.height<=8e6&&opts.threadBudget>=4&&os.freemem()>2*1024**3;
@@ -352,12 +344,6 @@ async function batch(queue){
   if(arg['new-only']&&arg.watch)queue=unprocessed(queue);
   if(!queue.length){console.log('Place PNG, JPEG or WebP pages in '+input);return;}
   story.refresh();
-  passages=novelIndex(story.where,novelLibrary,story.title)
-  if(useNovel&&(novel?.status!=='pending'||novel.title!==story.title)){
-    novel=startSearch(story.where,story.title,true,false,true)
-    novel.title=story.title
-    if(novel.status!=='pending')console.log('Novel search: '+novel.status+'.')
-  }
   if(useCatalog&&(search?.status!=='pending'||search.title!==story.title)){
     search=startSearch(story.where,story.title,true)
     search.title=story.title
@@ -402,7 +388,7 @@ async function batch(queue){
         const enqueue=(p,next)=>{
           const {id,det}=p
           const item={blocks:det.blocks,...stream&&{terms:story.glossary},scene:{
-            history:opts.history?story.history(id,det.blocks):[],notes:novelNotes(passages,story,det.blocks,search?.match),
+            history:opts.history?story.history(id,det.blocks):[],notes:story.notes,
             next:opts.nextPage?next?.det.blocks.filter(b=>!b.extra&&!b.catalogCredit&&b.creditParent==null&&b.jp).slice(0,6).map(b=>b.jp):[]
           }}
           items.push(item)

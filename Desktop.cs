@@ -13,8 +13,8 @@ using System.Runtime.InteropServices;
 
 [assembly: System.Reflection.AssemblyTitle("Raphael Sensei")]
 [assembly: System.Reflection.AssemblyProduct("Raphael Sensei")]
-[assembly: System.Reflection.AssemblyInformationalVersion("0.1.0-beta.11")]
-[assembly: System.Reflection.AssemblyVersion("0.1.0.19")]
+[assembly: System.Reflection.AssemblyInformationalVersion("0.1.0-beta.12")]
+[assembly: System.Reflection.AssemblyVersion("0.1.0.20")]
 partial class Shelf : Form {
     const string Brand="Raphael Sensei";
     static readonly string home=AppDomain.CurrentDomain.BaseDirectory;
@@ -217,17 +217,7 @@ partial class Shelf : Form {
                 if(item.Tag!=null&&item.Tag==Selected)RefreshContext(Selected);
             });
             menu.Items.Insert(0,refresh);
-            var novels=new ToolStripMenuItem("Novel folder");
-            novels.Padding=refresh.Padding;
-            novels.Click+=(s,e)=>Safe(()=>{
-                if(item.Tag==null||item.Tag!=Selected)return;
-                var dir=Path.Combine(Selected.Folder,"Novels");
-                Directory.CreateDirectory(dir);
-                Process.Start(new ProcessStartInfo(dir){UseShellExecute=true});
-                if(!busy)status.Text="Copy English TXT or EPUB files here. They apply to the next translation.";
-            });
-            menu.Items.Insert(1,novels);
-            menu.Items.Insert(2,new ToolStripSeparator());
+            menu.Items.Insert(1,new ToolStripSeparator());
         }
         item.Padding=new Padding(8,6,8,6);
         list.Disposed+=(s,e)=>menu.Dispose();
@@ -719,7 +709,7 @@ partial class Shelf : Form {
         }else if(line.StartsWith("Translating "))status.Text=activeTitle+"   /   "+line;
         else if(line.StartsWith("No new pages"))line="All pages already have this translation.";
         else if(line.StartsWith("Place PNG"))line="Import a chapter to start translating.";
-        else if(!error&&!line.StartsWith("Novel search: ")&&!line.StartsWith("Series search: ")&&!line.StartsWith("GPU memory: ")&&!line.StartsWith("Hardware: ")&&!line.StartsWith("Translation backend: ")&&!line.StartsWith("Visual review: "))return;
+        else if(!error&&!line.StartsWith("Series search: ")&&!line.StartsWith("GPU memory: ")&&!line.StartsWith("Hardware: ")&&!line.StartsWith("Translation backend: ")&&!line.StartsWith("Visual review: "))return;
         log.AppendText(line+Environment.NewLine);
     }
     sealed class CanvasPage : Panel {
