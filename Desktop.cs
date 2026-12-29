@@ -13,12 +13,14 @@ using System.Runtime.InteropServices;
 
 [assembly: System.Reflection.AssemblyTitle("Raphael Sensei")]
 [assembly: System.Reflection.AssemblyProduct("Raphael Sensei")]
-[assembly: System.Reflection.AssemblyInformationalVersion("0.1.0-beta.4")]
-[assembly: System.Reflection.AssemblyVersion("0.1.0.12")]
+[assembly: System.Reflection.AssemblyInformationalVersion("0.1.0-beta.5")]
+[assembly: System.Reflection.AssemblyVersion("0.1.0.13")]
 partial class Shelf : Form {
     const string Brand="Raphael Sensei";
     static readonly string home=AppDomain.CurrentDomain.BaseDirectory;
-    static readonly string root=File.Exists(Path.Combine(home,"desktop.mjs")) ? home : Path.Combine(home,"MangaLocal"); // Existing installations keep their books here.
+    static readonly string root=File.Exists(Path.Combine(home,"desktop.mjs")) ? home :
+        File.Exists(Path.Combine(home,"MangaLocal","desktop.mjs")) ? Path.Combine(home,"MangaLocal") :
+        Path.Combine(home,"Raphael-Sensei");
     static readonly string books=Path.Combine(root,"books");
     static readonly JavaScriptSerializer json=new JavaScriptSerializer();
     static readonly Color teal=Color.FromArgb(41,88,174);
@@ -228,11 +230,37 @@ partial class Shelf : Form {
             foreach(var name in new[]{"input","output","corrections"})Directory.CreateDirectory(Path.Combine(dir,name));
             File.WriteAllText(Path.Combine(dir,"series.json"),json.Serialize(new {title=title,notes="",glossary=new {},approved=new {},soundEffects=new {}}));
             LoadBooks(dir);
+            PrepareFolder(dir,"input");
         }
     }
-    void Open(string name){
-        var dir=Path.Combine(Selected.Folder,name);Directory.CreateDirectory(dir);
-        Process.Start(new ProcessStartInfo(dir){UseShellExecute=true});
+    static string PrepareFolder(string folder,string name){
+        string node=Path.Combine(root,@"runtime\node-v24.24.0-win-x64\node.exe");
+        if(!File.Exists(node))throw new IOException("Run 01_Setup.cmd first.");
+        var start=new ProcessStartInfo(node,"lib/open-folder.mjs "+Path.GetFileName(folder)+" "+name){
+            WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,
+            RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
+        using(var child=Process.Start(start)){
+            var error=child.StandardError.ReadToEndAsync();
+            string dir=child.StandardOutput.ReadToEnd().Trim();
+            child.WaitForExit();
+            if(child.ExitCode!=0||!Directory.Exists(dir))throw new IOException(error.Result.Trim());
+            return dir;
+        }
+    }
+    bool openingFolder;
+    async void Open(string name){
+        if(openingFolder||Selected==null)return;
+        var folder=Selected.Folder;
+        var button=name=="input"?input:output;
+        var label=button.Text;
+        openingFolder=true;
+        button.Text="Opening...";
+        try{
+            var action=name=="output"&&activeBook==folder&&busy?"browse":name;
+            var dir=await System.Threading.Tasks.Task.Run(()=>PrepareFolder(folder,action));
+            if(!IsDisposed)Process.Start(new ProcessStartInfo(dir){UseShellExecute=true});
+        }catch(Exception e){if(!IsDisposed)MessageBox.Show(e.Message);}
+        finally{openingFolder=false;if(!IsDisposed)button.Text=label;}
     }
     void Pick(){
         using(var d=new OpenFileDialog{Multiselect=true,Filter="Chapters and pages|*.zip;*.cbz;*.jpg;*.jpeg;*.png;*.webp"}){

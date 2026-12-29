@@ -2,9 +2,15 @@
 
 Raphael Sensei translates Japanese manga into English on Windows. It keeps a separate library for each series.
 
-## Install on Windows
+## Upgrade on Windows
 
-To upgrade, close the app. Copy the extracted files into your current folder. Keep your existing `settings.json`, `books`, `models` and `runtime`. Run `01_Setup.cmd` to verify the installation. Setup checks adjacent Raphael Sensei and MangaLocal folders. For a previous installation elsewhere, run `01_Setup.cmd "C:\path\to\previous\installation"` from the new folder in Command Prompt. Setup can share verified model files on the same drive.
+1. Close Raphael Sensei. Back up your `books`, `Manga` and `settings.json` if present.
+2. Open the folder containing `desktop.mjs`, `models` and `books`. Older installations may keep these in `MangaLocal`.
+3. Extract the Beta 5 Windows ZIP into that folder. Replace matching application files. The ZIP keeps defaults in `settings.default.json` so your settings and library stay intact.
+4. Open `Raphael-Sensei.exe` inside the updated folder. A working Beta 4 installation can launch straight away. Use `01_Setup.cmd` for missing or damaged components. Choose the modes you already have. Setup verifies existing files before downloading anything missing.
+5. Select a series. Choose **Output folder** to build chapter images from existing translations. Your reading history, edits and individual pages stay in `books`. Use **Input folder** for new chapters.
+
+## Install on Windows
 
 Setup requires Windows x64, .NET Framework 4.8, PowerShell, `curl.exe`, `tar.exe` and an internet connection. Allow 3 GB for setup and the runtime, plus space for models and books.
 
@@ -56,7 +62,7 @@ To use your own artwork, put JPEG files named `portrait1.jpg`, `portrait2.jpg` a
 ### Other ways to add pages
 
 - Choose **Input folder** to open the selected series in File Explorer. Copy archives directly into this folder. Return to the app and click **Translate pending**. The app extracts archives in the top level of the input folder.
-- For separate pages, use numbered JPEG, PNG or WebP images. You can place each chapter in its own folder under `input`. The reader groups these exports under **Loose pages**. Use one ZIP or CBZ per chapter for separate chapter entries.
+- For separate pages, use numbered JPEG, PNG or WebP images. You can place each chapter in its own folder under `input`. The reader groups these under **Loose pages**. Each source subfolder gets a separate image in Output. Use one ZIP or CBZ per chapter for separate chapter entries.
 - Use an unencrypted ZIP or CBZ. For other formats, extract the images first. The built in importer accepts up to 700 MB per archive and 1,500 images. Each image must be at most 64 MiB. The total image size must stay within 1.8 GB.
 - If the destination already contains a different file with the same name, the desktop importer stops. Rename the incoming file before retrying. Keep translated files in the output folder.
 - **Translate pending** checks the series history. It can retry pages where visual review failed. Identical source images share a page identity, even in different chapters. **Refresh** scans the library for changes.
@@ -85,13 +91,24 @@ Click the left or right edge to turn a page. Click the center to hide or show th
 | Page Up and Page Down | Move backward or forward across pages and chapters. |
 | **Refresh** or **F5** | Load new pages and edits while you read. Keep your current page and position. |
 
-Click **Output folder** to find individual PNGs. Copy these to another folder if you want to keep a particular translation. The reader prefers an edited PNG when a matching file exists in `output\edited`.
+Click **Output folder** to find one tall PNG per chapter and mode. Pages run from top to bottom at their original size. The app centers narrower pages on white. Open the reader to see pages while a chapter is still translating. Some image viewers limit the height of a PNG.
 
-To make a CBZ, close the desktop app. Run `02_Library.cmd`, type the series number and press Enter. Check the mode shown at the top. Enter **9**. The file appears in `output`. This includes all available pages for that series and mode, including matching edits. For one chapter, copy only its PNGs to a separate folder. Select them in order, create a ZIP and change its extension to `.cbz`. Turn on **View > Show > File name extensions** in File Explorer first.
+To make a CBZ, close the desktop app. Run `02_Library.cmd`, type the series number and press Enter. Check the mode shown at the top. Enter **9**. The file appears in the working folder `books\<id>\output`. This includes all available pages for that series and mode, including matching edits. For one chapter, copy only its PNGs to a separate folder. Select them in order, create a ZIP and change its extension to `.cbz`. Turn on **View > Show > File name extensions** in File Explorer first.
 
 ### Where files are stored
 
-The installation folder contains `01_Setup.cmd`, `desktop.mjs` and `books` after first use. If you use a separate launcher, the installation may be in a subfolder. Open **Input folder** or **Output folder** and press Alt + Up once to find the exact series folder. Check the title in `series.json` if unsure. New series often have a short code at the end of the folder name.
+Open **Input folder** or **Output folder**. Press Alt + Up to see both folders for the selected series.
+
+```
+Manga\
+  Series title\
+    Input\
+      Chapter 1.cbz
+    Output\
+      Chapter 1 (Quality).png
+```
+
+The app moves existing source archives and loose pages into Input when you open a series folder or translate. Open **Output folder** to build missing images from existing pages and apply saved edits. Keep both Manga and books in your backup. The file shelf.txt inside each working folder identifies the matching series in Manga.
 
 | Location | Contents |
 | --- | --- |
@@ -105,7 +122,7 @@ Each folder inside `books` can contain the following items. Some appear only aft
 
 | Item | What it holds |
 | --- | --- |
-| `input` | Imported archives, extracted chapter folders and loose source images. |
+| `input` | Extracted pages used for translation. |
 | `output` | Translated PNGs, HTML page editors, JSON page details and exported CBZs. |
 | `output\edited` | Edited PNGs that take priority in the reader and CBZ export. |
 | `corrections` | Saved changes for individual source pages. |
@@ -119,7 +136,7 @@ Each folder inside `books` can contain the following items. Some appear only aft
 
 ### Correct a page or a name
 
-1. Click **Output folder**. Open the HTML file with the same base name as the PNG in Edge or Chrome. Click **Show original** to compare the Japanese page.
+1. Open `books\<id>\output`. Open the HTML file with the same base name as the PNG in Edge or Chrome. Click **Show original** to compare the Japanese page.
 2. Select a text box. Edit the dialogue, move the box or change the type size. Use **Undo** if needed.
 3. Click **Save corrections to series**. If the browser asks for a folder, choose the series folder containing `series.json`. Check the confirmation message. If the browser downloads a file ending in `.corrections.json`, move it into that series' `corrections` folder. Keep its exact filename.
 4. **Save editable copy** keeps an HTML snapshot. **Export PNG** downloads an image. Check your browser's download location. If the editor saved corrections without an edited PNG, use option **7** below to apply them to the exports.
@@ -131,16 +148,16 @@ Use File Explorer to remove files. Wait for translation to finish. Close the app
 
 | Goal | Steps |
 | --- | --- |
-| Remove a series from the list | Move its entire folder out of `books`. Move it back under the original name to restore it. Deleting that folder removes the local inputs, exports, corrections and memory together. Originals outside the folder are separate. |
-| Hide a translated chapter | Move its matching PNGs out of `output`. Move the matching HTML, JSON and edited PNGs too if you no longer want those copies. Use the chapter name and archive code in the filenames to identify the group. Existing CBZs still contain the pages. |
-| Stop a chapter from returning on rebuild | Also move its ZIP or CBZ and its matching extracted folder out of `input`. For loose images, move the relevant images or chapter folder. Leaving the archive allows the app to extract it again. |
+| Remove a series from the list | Move its entire folder out of `books`. Move it back under the original name to restore it. Move the matching folder in Manga separately. |
+| Hide a translated chapter | Move its chapter image out of Manga and its matching page PNGs out of `output`. Move the matching HTML, JSON and edited PNGs too if you no longer want those copies. Use the chapter name and archive code in the filenames to identify the group. Existing CBZs still contain the pages. |
+| Stop a chapter from returning on rebuild | Move the archive out of Input and the matching extracted folder out of `books\<id>\input`. For loose images, move the relevant images or chapter folder. Leaving the archive allows the app to extract it again. |
 | Remove a chapter from future story context | Make a new series and import only the chapters you want, in order. Copy over only the notes or glossary entries you still want. Verify the new series before removing the old one. Deleting pictures or running option **7** alone can leave old history entries. |
 | Recover a missing output | Restore it from backup. If the source is still present, use option **7** to rebuild the series. **Translate pending** may skip the page because its history remains. |
 | Undo a saved edit | Back up the page first. Move the matching PNG out of `output\edited`. To stop applying the correction on future runs, move the matching correction file out of `corrections` too. Match the page ID in the output JSON to the correction filename. Rebuild if the base PNG already contains the change. |
 | Forget the reading position | Remove `reading.txt` from that series. |
 | Free temporary space | Remove only the series' `.cache` folder while the app is closed. Later runs may take longer. You can also remove exported CBZs. The reader uses the PNG files. |
-| Move to another computer | Copy the entire `books` folder and any separate downloads. Install the app on the new computer. Close it and restore the series folders under `books`. Avoid overwriting existing series. |
-| Remove the application | Back up `books` and any separate exports. Close the app. Remove the installation folder and any separate launcher or shortcut. Avoid deleting a parent folder that contains other work. |
+| Move to another computer | Copy Manga, books and any separate downloads. Install the app on the new computer. Close it and restore both folders. Avoid overwriting existing series. |
+| Remove the application | Back up Manga, books and any separate exports. Close the app. Remove the installation folder and any separate launcher or shortcut. Avoid deleting a parent folder that contains other work. |
 
 If you used Delete in File Explorer, check the Recycle Bin for a missing file. Large folders and some drives can bypass it.
 

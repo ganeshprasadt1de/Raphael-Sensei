@@ -2,6 +2,10 @@
 title Raphael Sensei
 setlocal
 cd /d "%~dp0"
+if not exist "settings.json" (
+  copy /b "settings.default.json" "settings.json" >nul
+  if errorlevel 1 goto failed
+)
 if not exist "runtime\temp" mkdir "runtime\temp"
 set "TEMP=%CD%\runtime\temp"
 set "TMP=%TEMP%"

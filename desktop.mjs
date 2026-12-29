@@ -1,4 +1,5 @@
 import './lib/offline.mjs';
+import {shelf} from './lib/shelf.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -12,7 +13,7 @@ import {localCUDA,reviewerFile} from './lib/accelerator.mjs';
 const book=process.argv[2];
 const folder=path.join(import.meta.dirname,'books',book||'');
 if(!validBook(book)||!fs.existsSync(path.join(folder,'series.json'))) throw Error('Select a series first.');
-const input=path.join(folder,'input');
+const {input,cache}=shelf(folder);
 fs.mkdirSync(input,{recursive:true});
 const digest=file=>createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 function add(file){
@@ -43,14 +44,14 @@ try{
     const existed=fs.existsSync(path.join(input,path.basename(file)));
     add(file);
     if(/\.(zip|cbz)$/i.test(file)){
-      try {importChapters(input,path.basename(file));imported.add(path.basename(file));}
+      try {importChapters(input,path.basename(file),undefined,cache);imported.add(path.basename(file));}
       catch(error){
         if(!existed)fs.unlinkSync(path.join(input,path.basename(file)));
         throw error;
       }
     }
   }
-  importChapters(input,undefined,imported);
+  importChapters(input,undefined,imported,cache);
   const preset=process.argv[3];
   if(settings.profile!==mode||settings.lettering!==preset){
     if(['manga','classic'].includes(preset))settings.lettering=preset;

@@ -5,7 +5,9 @@ import {createInterface} from 'node:readline/promises';
 import {spawnSync,spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {Story,readJSON,writeJSON,validBook} from './lib/story.mjs';
-import {importChapters,archiveOut} from './lib/archive.mjs';
+import {shelf} from './lib/shelf.mjs';
+import {exportChapters} from './lib/strips.mjs';
+import {archiveOut} from './lib/archive.mjs';
 import {MODELS} from './lib/translator.mjs';
 const root=import.meta.dirname,books=path.join(root,'books');
 fs.mkdirSync(books,{recursive:true});
@@ -47,7 +49,7 @@ async function memory(s){
 }
 async function manage(id) {
   let profile=readJSON(path.join(root,'settings.json')).profile;
-  const dir=path.join(books,id),input=path.join(dir,'input'),output=path.join(dir,'output');
+  const dir=path.join(books,id),folders=shelf(dir),{input,output}=folders;
   while(true){
     const s=new Story(books,id),cfg=readJSON(s.conf);
     console.log('\n'+(cfg.title||id)+'  /  '+profile+'  /  '+s.pages.length+' remembered pages');
@@ -61,7 +63,7 @@ async function manage(id) {
       if(k==='q')return false;
       if(k==='b')return true;
       if(k==='1'){openFolder(input);continue;}
-      if(k==='3'){openFolder(output);continue;}
+      if(k==='3'){await exportChapters(folders);openFolder(output);continue;}
       if(k==='5'){await memory(s);continue;}
       if(k==='c'){
         const context=readJSON(path.join(dir,'context.json'),{chapters:[],relationships:[]});
@@ -76,7 +78,7 @@ async function manage(id) {
         else console.log('Run 01_Setup.cmd and choose both modes to add '+other+'.');
         continue;
       }
-      if(k==='9'){console.log('Wrote',archiveOut(output,id,profile));continue;}
+      if(k==='9'){console.log('Wrote',archiveOut(path.join(dir,'output'),id,profile));continue;}
       if(!['2','4','7','8'].includes(k))continue;
       const params=['--book',id,'--profile',profile];
       if(k==='8'){
@@ -85,7 +87,6 @@ async function manage(id) {
         if((await ask('Press Enter to join or B to cancel > ')).toLowerCase()==='b')continue;
         params.push('--join',joinDir);
       }else{
-        const n=importChapters(input);if(n)console.log('Imported',n,'pages from local archives.');
         if(k==='4')params.push('--watch','--new-only');
         if(k==='2')params.push('--new-only');
         if(k==='7'){
@@ -112,7 +113,7 @@ try{
       const slug=title.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,42);
       id=(slug||'series')+'-'+createHash('sha256').update(title).digest('hex').slice(0,7);
       const s=new Story(books,id);writeJSON(s.conf,{...readJSON(s.conf),title});
-      openFolder(path.join(s.where,'input'));
+      openFolder(shelf(s.where).input);
     }
     if(id)run=await manage(id);
   }

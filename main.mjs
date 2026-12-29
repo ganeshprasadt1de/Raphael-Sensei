@@ -1,3 +1,5 @@
+import {shelf} from './lib/shelf.mjs'
+import {exportChapters} from './lib/strips.mjs'
 import {cropReader,trackingWorkers} from './lib/review-work.mjs'
 import {duration} from './lib/duration.mjs'
 import {inferTerms,useTerms} from './lib/terms.mjs'
@@ -62,7 +64,8 @@ if(arg['no-history'])opts.history=false;
 if(arg['no-lookahead'])opts.nextPage=false;
 if(opts.profile==='fast'){opts.paintExtras=false;opts.nextPage=false;}
 const library=arg.library?path.resolve(arg.library):here('books');
-const modelDir=here('models'),input=arg.input?path.resolve(arg.input):path.join(library,opts.book,'input');
+const modelDir=here('models');
+let folders,input=arg.input?path.resolve(arg.input):path.join(library,opts.book,'input');
 const outDir=arg.out?path.resolve(arg.out):path.join(library,opts.book,'output');
 const seconds=(t)=>+((performance.now()-t)/1000).toFixed(3);
 const valid=f=>/\.(webp|jpe?g|png)$/i.test(f);
@@ -73,8 +76,15 @@ const fileList=(dir,depth=0)=>fs.readdirSync(dir,{withFileTypes:true}).sort((a,b
    if(e.isDirectory()&&depth<3)return fileList(full,depth+1);
    return e.isFile()&&valid(e.name)?[full]:[];
  });
+function inputPages(){
+  if(!folders)return fileList(input)
+  return [...fileList(input),...fileList(folders.cache)].sort((a,b)=>collator.compare(pageLabel([a]),pageLabel([b])))
+}
+async function publish(selection){
+  if(folders)await exportChapters(folders,selection)
+}
 function jobs(){
-  const sources=args.length?args.flatMap(n=>fs.statSync(n).isDirectory()?fileList(path.resolve(n)):[path.resolve(n)]):fileList(input);
+  const sources=args.length?args.flatMap(n=>fs.statSync(n).isDirectory()?fileList(path.resolve(n)):[path.resolve(n)]):inputPages();
   if(!arg.join)return sources.map(f=>[f]);
   return sources.length?[sources]:[];
 }
@@ -228,7 +238,9 @@ async function finish(current,next,bench=false){
   }
   const canvas=compose(page,bg,blocks,strokes);
   const name=label.slice(-82)+'-'+id.slice(0,7)+'-'+opts.profile;
-  const proj={format:pageFormat,readingVersion:readingVersion(story.edits.get(id)),id,name,book:opts.book,profile:opts.profile,width:page.width,height:page.height,
+  const relative=path.relative(input,path.dirname(files[0]));
+  const chapterFolder=relative&&!relative.startsWith('..')&&!path.isAbsolute(relative)?relative:null;
+  const proj={chapterFolder,format:pageFormat,readingVersion:readingVersion(story.edits.get(id)),id,name,book:opts.book,profile:opts.profile,width:page.width,height:page.height,
     blocks,strokes,scene,terms:story.glossary,addTerms:fixes?.addTerms||{},historyLinesUsed:history.length,followingLinesUsed:coming.length,network:'no server or external inference',devices:current.info||tx.info||{model:'approved text only'},vision:vision.backends};
   const png=encodePNG(canvas);
   times.drawPNG=seconds(t);t=performance.now();
@@ -478,10 +490,10 @@ async function monitor(){
       const stamp=s.size+'-'+s.mtimeMs;
       if(prior?.stamp!==stamp){archives.set(name,{stamp,time:Date.now()});continue;}
       if(prior.done||Date.now()-prior.time<2000)continue;
-      try{importChapters(input,name);prior.done=true}
+      try{importChapters(input,name,undefined,folders?.cache);prior.done=true}
       catch(e){console.warn('Archive pending:',name,e.message);prior.time=Date.now()+28000}
     }
-    for(const f of fileList(input)){
+    for(const f of inputPages()){
       let s;try{s=fs.statSync(f);}catch{continue;}
       const stamp=s.size+'-'+s.mtimeMs;
       if(seen.get(f)===stamp||!s.size)continue;
@@ -490,7 +502,7 @@ async function monitor(){
       seen.set(f,stamp);pending.delete(f);ready.push([f]);
     }
     for(const f of [...seen.keys()])if(!fs.existsSync(f))seen.delete(f);
-    if(ready.length)try{await batch(ready);}catch(e){console.error('Run stopped. Check input, then retry with the Translate command.',e.message);}
+    if(ready.length)try{await batch(ready);await publish({mode:opts.profile});}catch(e){console.error('Run stopped. Check input, then retry with the Translate command.',e.message);}
     await wait(450);
   }
 }
@@ -515,6 +527,11 @@ async function start(){
   opts.localCUDA=localCUDA(opts);
   const hardware=refreshHardware(opts);
   story=new Story(library,opts.book,{fresh:arg.fresh||arg.benchmark,save:opts.history&&!arg.benchmark});
+  if(!arg.library&&!arg.input&&!arg.out&&!arg.benchmark){
+    folders=shelf(story.where)
+    input=folders.input
+    if(!process.env.RAPHAEL_DESKTOP&&!args.length&&!arg.watch)importChapters(input,undefined,undefined,folders.cache)
+  }
   fs.mkdirSync(input,{recursive:true});fs.mkdirSync(outDir,{recursive:true});
   if(path.resolve(outDir)===path.resolve(input))throw Error('Choose a different output folder.');
   const ahead=opts.profile==='fast'&&opts.gpu!=='cpu'&&opts.overlapRepair!==false&&opts.threadBudget>=10&&os.freemem()>=6*1024**3;
@@ -531,7 +548,7 @@ async function start(){
   if(arg['new-only']&&!arg.benchmark)queue=unprocessed(queue);
   jobTotal=queue.length;
   if(process.env.RAPHAEL_DESKTOP&&jobTotal)console.log('Translating '+jobTotal+(jobTotal===1?' page in ':' pages in ')+opts.profile+' mode.');
-  if(!queue.length&&arg['new-only']){console.log('No new pages. Choose Reprocess to run saved pages again.');return;}
+  if(!queue.length&&arg['new-only']){await publish({mode:opts.profile});console.log('No new pages. Choose Reprocess to run saved pages again.');return;}
   if(arg.benchmark){
     if(opts.review){console.log('Benchmark measures the first pass only.');opts.review=false;}
     if(!queue.length)throw Error('Benchmark needs a sample page.');
@@ -545,7 +562,7 @@ async function start(){
     writeJSON(path.join(outDir,'benchmark-'+opts.profile+'.json'),report);
     console.log('Mean warm seconds per image, excluding file write:',report.warmMean);return;
   }
-  if(!process.env.RAPHAEL_DESKTOP||!queue.length)return batch(queue);
+  if(!process.env.RAPHAEL_DESKTOP||!queue.length){await batch(queue);return publish({mode:opts.profile});}
   const chapters=new Map();
   for(const files of queue){
     const key=pageLabel(files).slice(-82).match(/^(.*)-[0-9a-f]{12}-\d{4}$/)?.[1]||'Loose pages';
@@ -558,6 +575,7 @@ async function start(){
   for(const [key,items] of chapters){
     const start=performance.now();
     await batch(items);
+    await publish({mode:opts.profile,key});
     const ms=Math.round(performance.now()-start);
     const text=duration(ms);
     times[key+' ('+opts.profile+')']={ms,text};
