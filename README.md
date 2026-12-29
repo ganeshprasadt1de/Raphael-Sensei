@@ -71,6 +71,14 @@ To use your own artwork, put JPEG files named `portrait1.jpg`, `portrait2.jpg` a
 - If the destination already contains a different file with the same name, the desktop importer stops. Rename the incoming file before retrying. Keep translated files in the output folder.
 - **Translate pending** checks the series history. It can retry pages where visual review failed. Identical source images share a page identity, even in different chapters. **Refresh** scans the library for changes.
 
+### Sound effects
+
+To check titles and character names online, open **Settings**. Select **Search AniList for covers, titles and names** and save. This option starts off. Both modes send only the series title to AniList. The library downloads available series covers in the background. Click **Refresh** to check existing series. If the title has no clear match, the library keeps the first page. The computer and phone use the same local cover. Chapter thumbnails still show the first page. The search runs alongside translation. It applies to pages still being processed when results arrive.
+
+Raphael Sensei checks for a unique title match. A long title can omit its subtitle when the search returns one match. It uses the English title when the Japanese title fills a text block. It checks close spelling variants against the Japanese character name. On title pages, it can separate creator credits from a chapter heading when the names and layout agree. Your corrections and glossary take priority. Open **Activity** to check the search result. Each series stores matches in `.cache/series-search.json` for seven days. You can also enable search for one run with `--web-search` in `main.mjs`.
+
+Open **Settings** and clear **Translate sound effects** to keep detected sounds in Japanese. Select **Save** before importing a chapter. The setting starts on and applies to new translations in both Fast and Quality. Saved pages keep their existing lettering.
+
 ### Choose lettering
 
 **Manga lettering** uses narrow, upright capitals for dialogue and captions. **Classic lettering** restores the original style. Select a style beside **Input folder** before translating. The app saves the choice in `settings.json` when you start a translation. It applies to new pages across all series.
@@ -219,7 +227,7 @@ If the library looks empty, check that you opened the right installation and ser
 
 The app uses `adm-zip` for archives and `@napi-rs/canvas` for images and lettering. It runs models through `onnxruntime-node`, `node-llama-cpp` and llama.cpp. Setup downloads the weights separately.
 
-Index Translate drafts the English. Quality mode uses Qwen3 VL to check the draft against the page. Magi matches visible characters to text. Fast replaces familiar sounds when the reading is clear. Quality compares crops at several sizes and angles. It looks for detached strokes and voicing marks before repairing the background. The reviewer checks the English lettering against the source. Uncertain effects can stay in Japanese. LaMa estimates what was behind the original lettering. Names, speakers, implied subjects and artwork can still be wrong. Check important passages against the original.
+Index Translate drafts the English. Quality mode uses Qwen3 VL to check the draft against the page. Quality uses Magi to match visible characters to dialogue. Fast reuses those matches when the same pages have already run in Quality. On new pages, Fast uses the dialogue to identify speakers. Fast replaces familiar sounds when the reading is clear. Quality compares crops at several sizes and angles. It looks for detached strokes and voicing marks before repairing the background. The reviewer checks the English lettering against the source. Uncertain effects can stay in Japanese. LaMa estimates what was behind the original lettering. Names, speakers, implied subjects and artwork can still be wrong. Check important passages against the original.
 
 The desktop app processes one chapter at a time. Open a chapter as soon as its first page appears. Choose **Refresh** in the reader to load later pages.
 

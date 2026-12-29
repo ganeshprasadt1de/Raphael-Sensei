@@ -172,7 +172,7 @@ $('backup').onclick=()=>{
  download(new Blob(['<!doctype html>\n',document.documentElement.outerHTML],{type:'text/html'}),p.name+'-editable.html');
 };
 $('save').onclick=async()=>{
- const data={format:p.format,readingVersion:p.readingVersion,book:p.book,id:p.id,blocks:p.blocks,strokes:p.strokes,addTerms:p.addTerms};
+ const data={format:p.format,groupingVersion:p.groupingVersion,readingVersion:p.readingVersion,book:p.book,id:p.id,blocks:p.blocks,strokes:p.strokes,addTerms:p.addTerms};
  const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
  const file=p.id+'.corrections.json';
  try{

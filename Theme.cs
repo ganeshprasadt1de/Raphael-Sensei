@@ -277,14 +277,14 @@ partial class Shelf {
 
 partial class Shelf {
     void ShowSettings(){
-        using(var dialog=SettingsDialog())dialog.ShowDialog(this);
+        using(var dialog=SettingsDialog())if(dialog.ShowDialog(this)==DialogResult.OK)CheckCovers();
     }
     Form SettingsDialog(){
         var file=Path.Combine(root,"settings.json");
         Func<Dictionary<string,object>> load=()=>json.Deserialize<Dictionary<string,object>>(File.ReadAllText(file));
         var stored=load();
         var dialog=new Form{Text=Brand+"   /   Settings",Icon=Icon,Font=Font,BackColor=BackColor,ForeColor=ink,
-            ClientSize=new Size(540,480),StartPosition=FormStartPosition.CenterParent,
+            ClientSize=new Size(540,580),StartPosition=FormStartPosition.CenterParent,
             FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false};
         Func<string,int,int,int,Button> button=(text,x,y,w)=>{
             var b=ActionButton(text);
@@ -308,7 +308,7 @@ partial class Shelf {
         performance.Click+=(s,e)=>select(true);parallel.Click+=(s,e)=>select(false);select(true);
         var defaults=new List<Action>();
         var saveFields=new List<Action<Dictionary<string,object>>>();
-        Action<Panel,string,int,int,int,int> label=(panel,text,x,y,w,h)=>{
+        Action<Control,string,int,int,int,int> label=(panel,text,x,y,w,h)=>{
             panel.Controls.Add(new Label{Text=text,Bounds=new Rectangle(x,y,w,h),ForeColor=ink,TextAlign=ContentAlignment.MiddleLeft});
         };
         Action<Panel,string,string,int,int,int,int,int> number=(panel,key,title,x,y,initial,min,max)=>{
@@ -366,11 +366,28 @@ partial class Shelf {
         threshold("tracking","Character tracking",10,0);
         threshold("dualTracking","Tracking with two workers",12,0);
         label(extra,"Fast translation also needs the RAM listed for artwork repair. Fast checks GPU space within your budget. Quality checks free GPU memory. Lower limits can increase memory pressure.",18,257,462,79);
-        var reset=button("Restore defaults",22,426,151);
+        bool initialEffects=!stored.ContainsKey("autoEffects")||!object.Equals(stored["autoEffects"],false);
+        var translateEffects=new CheckBox{Name="autoEffects",Text="Translate sound effects",
+            ForeColor=ink,Checked=initialEffects,Bounds=new Rectangle(22,417,496,32)};
+        dialog.Controls.Add(translateEffects);
+        defaults.Add(()=>translateEffects.Checked=true);
+        saveFields.Add(data=>{
+            if(translateEffects.Checked!=initialEffects)data["autoEffects"]=translateEffects.Checked;
+        });
+        bool initialSearch=stored.ContainsKey("webSearch")&&object.Equals(stored["webSearch"],true);
+        var webSearch=new CheckBox{Name="webSearch",Text="Search AniList for covers, titles and names",
+            ForeColor=ink,Checked=initialSearch,Bounds=new Rectangle(22,449,496,30)};
+        dialog.Controls.Add(webSearch);
+        label(dialog,"Only the series title is sent. Matches are saved for 7 days.",39,480,478,38);
+        defaults.Add(()=>webSearch.Checked=false);
+        saveFields.Add(data=>{
+            if(webSearch.Checked!=initialSearch)data["webSearch"]=webSearch.Checked;
+        });
+        var reset=button("Restore defaults",22,526,151);
         reset.Click+=(s,e)=>{foreach(var restore in defaults)restore();};
-        var cancel=button("Cancel",314,426,94);
+        var cancel=button("Cancel",314,526,94);
         cancel.DialogResult=DialogResult.Cancel;dialog.CancelButton=cancel;
-        var save=button("Save",416,426,102);
+        var save=button("Save",416,526,102);
         save.BackColor=save.FlatAppearance.MouseOverBackColor=teal;save.ForeColor=Color.White;
         dialog.AcceptButton=save;
         save.Click+=(s,e)=>Safe(()=>{

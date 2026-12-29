@@ -5,7 +5,7 @@ import {duration} from './lib/duration.mjs'
 import {inferTerms,useTerms} from './lib/terms.mjs'
 import {Magi} from './lib/magi.mjs'
 import {hasMagi,installMagi,prepareCrop} from './lib/install-magi.mjs'
-import {voiceExamples,recoverTurns,characterHistory,localizeAddress,panelOrder,trackPage,connectCast,storedAnchors,applyCast} from './lib/characters.mjs'
+import {shortAddresses,voiceExamples,recoverTurns,linkPortraits,resolveSpeakers,characterHistory,localizeAddress,panelOrder,trackPage,connectCast,storedAnchors,applyCast} from './lib/characters.mjs'
 import {streamBudget,draftStream} from './lib/draft-stream.mjs'
 import {localCUDA,reviewerFile} from './lib/accelerator.mjs'
 import {guardReviewOrder} from './lib/continuity.mjs'
@@ -19,14 +19,15 @@ import {margins} from './lib/margins.mjs'
 import {editPage} from './lib/editorial.mjs'
 import {reading,previous} from './lib/review.mjs'
 import './lib/offline.mjs';
-import {checkAttribution} from './lib/attribution.mjs';
+import {startSearch,catalogTerms,creditRows,restoreCredits} from './lib/catalog.mjs'
+import {checkAppearance,checkAttribution} from './lib/attribution.mjs';
 import {panelRows} from './lib/panels.mjs';
 import {ReviewSession} from './lib/session.mjs';
 import {png as encodePNG} from './lib/png.mjs';
 import {refineLayout} from './lib/layout.mjs';
 import {importChapters} from './lib/archive.mjs';
 import {cache} from './lib/cache.mjs';
-import {joinFragments,columnSplit} from './lib/regions.mjs';
+import {joinFragments,columnSplit,verticalEffects} from './lib/regions.mjs';
 import {memory,review} from './lib/review.mjs';
 import {reviewWithRetry} from './lib/retry.mjs';
 import fs from 'node:fs';
@@ -50,11 +51,13 @@ import {configure,probe,reviewLayers} from './lib/hardware.mjs'
 const root=import.meta.dirname;
 const here=(...parts)=>path.join(root,...parts);
 const {values:arg,positionals:args}=parseArgs({allowPositionals:true,options:Object.fromEntries(
-  ['no-cast','no-review','join','watch','benchmark','fresh','no-html','no-extra','no-history','cpu','no-lookahead','verify','help','new-only'].map(k=>[k,{type:'boolean'}])
+  ['web-search','no-cast','no-review','join','watch','benchmark','fresh','no-html','no-extra','no-history','cpu','no-lookahead','verify','help','new-only'].map(k=>[k,{type:'boolean'}])
     .concat(['profile','book','library','priority','out','gpu','vision','input','thread-percent'].map(k=>[k,{type:'string'}]))
 )});
 import {preferences,refreshHardware} from './lib/device.mjs'
 const opts=preferences(readJSON(here('settings.json')));
+opts.autoEffects ??= true;
+if(arg['web-search'])opts.webSearch=true;
 for(const key of ['profile','book','gpu','vision'])if(arg[key])opts[key]=arg[key];
 if(arg['no-review']||opts.profile==='fast')opts.review=false;
 if(arg.cpu){opts.gpu='cpu';opts.vision='cpu';}
@@ -95,7 +98,7 @@ function nvidia(){
   try{return execFileSync('nvidia-smi',['--query-gpu=name,driver_version,memory.total,memory.free','--format=csv,noheader'],{
     encoding:'utf8',timeout:6000,windowsHide:true}).trim();}catch{return 'nvidia-smi unavailable';}
 }
-let story,vision,tx,session;
+let story,vision,tx,session,search;
 async function trackGroup(group){
   if(!opts.trackCharacters)return;
   if(!hasMagi(modelDir)){console.warn('Missing Magi files. Character tracking unavailable.');return;}
@@ -117,14 +120,16 @@ function pageLabel(files){
   const prefix=(!sub||sub.startsWith('..')||path.isAbsolute(sub)||fs.existsSync(path.join(path.dirname(files[0]),'.complete')))?'':sub.replace(/[\\/]/g,'_')+'-';
   return prefix+path.parse(files[0]).name+(files.length>1?'-joined':'');
 }
+let portraitCache
+const recent=[]
 let savedCount=0,jobTotal=0;
 async function prepare(files,deferStory=false) {
   const id=idFor(files),label=pageLabel(files);
   console.log('Reading',path.basename(files[0]),files.length>1?' + '+(files.length-1)+' part(s)':'');
   const times={},start=performance.now(),page=await makePage(files);
   times.image=seconds(start);let t=performance.now();
-  const version=readingVersion(story.edits.get(id));
-  const store=!arg.benchmark&&cache(story.where,'ocr',[id,'offset-v1',story.edits.has(id),version,opts.vision,opts.gpuOCR,opts.threshold,opts.effects,opts.adapter],['comic-text-detector.onnx','encoder_model.onnx','decoder_model.onnx','vocab.txt'].map(f=>'models/'+f));
+  const edit=story.edits.get(id),version=readingVersion(edit),grouping=edit?.groupingVersion??(edit?1:2);
+  const store=!arg.benchmark&&cache(story.where,'ocr',[id,'offset-v2',grouping,story.edits.has(id),version,opts.vision,opts.gpuOCR,opts.threshold,opts.effects,opts.adapter],['comic-text-detector.onnx','encoder_model.onnx','decoder_model.onnx','vocab.txt'].map(f=>'models/'+f));
   let det=store&&store.get();
   if(det){
     const bytes=Buffer.from(det.seg,'base64');
@@ -133,9 +138,10 @@ async function prepare(files,deferStory=false) {
     times.ocrCache=seconds(t);
   }else{
     det=await vision.detect(page);times.detect=seconds(t);t=performance.now();
-    det.blocks=joinFragments(det.blocks,page).flatMap(b=>version===2&&!story.edits.has(id)?splitBalloons(b,det,columnSplit):columnSplit(b,det));
+    det.blocks=joinFragments(det.blocks,page).flatMap(b=>version===2&&grouping===2?splitBalloons(b,det,columnSplit):columnSplit(b,det,true));
+    if(version===2&&grouping===2)det.blocks=verticalEffects(det.blocks,page,det);
     await vision.ocr(page,det.blocks);await margins(page,det.blocks,vision);
-    if(version===2){await reread(page,det,vision);if(!story.edits.has(id))await recoverText(page,det,vision);}
+    if(version===2){await reread(page,det,vision);if(grouping===2)await recoverText(page,det,vision);}
     times.ocr=seconds(t);
     if(store){
       t=performance.now();
@@ -144,6 +150,12 @@ async function prepare(files,deferStory=false) {
       store.put({...det,seg:bytes.toString('base64')});
       times.cacheWrite=seconds(t);
     }
+  }
+  if(edit)restoreCredits(det.blocks,edit.blocks)
+  if(search?.match?.credits&&!edit){
+    const stamp=performance.now()
+    await creditRows(page,det.blocks,vision,search.match,[...Object.keys(story.glossary),...story.terms.keys()])
+    times.credits=seconds(stamp)
   }
   const current={files,page,det,id,label,times}
   return deferStory?current:applyReading(current)
@@ -155,6 +167,18 @@ function applyReading(current){
   for(const b of det.blocks)story.learnReading(b);
   if(!story.reviews.has(id))panelRows(page,det.blocks).forEach((b,i)=>b.order=i);
   det.blocks.sort((a,b)=>a.order-b.order);
+  // Recovered display captions were appended after all dialogue by the detector.
+  if(!story.reviews.has(id)){
+    for(const caption of det.blocks.filter(b=>b.banner)){
+      const from=det.blocks.indexOf(caption)
+      const to=det.blocks.findIndex(b=>!b.extra&&b.y>=caption.y+caption.h)
+      if(to>=0&&to<from){
+        det.blocks.splice(from,1)
+        det.blocks.splice(to,0,caption)
+        det.blocks.forEach((b,i)=>b.order=i)
+      }
+    }
+  }
   console.log(' ',det.blocks.filter(b=>!b.extra).length,'dialogue blocks,',det.blocks.filter(b=>b.extra).length,'review candidates.');
   return current;
 }
@@ -162,10 +186,10 @@ async function finish(current,next,bench=false){
   const {files,page,det,id,label,times}=current;
   const {blocks}=det;
   const history=opts.history?story.history(id,blocks):[];
-  const coming=next?.det.blocks.filter(b=>!b.extra&&b.jp).slice(0,6).map(b=>b.jp)||[];
+  const coming=next?.det.blocks.filter(b=>!b.extra&&!b.catalogCredit&&b.creditParent==null&&b.jp).slice(0,6).map(b=>b.jp)||[];
   let t=performance.now();
   if(vision.parallelPaint&&!current.drafted&&!current.paint){
-    const predicted=blocks.map(b=>({...b,on:!!b.approved||(!b.extra&&/[ぁ-龯]/.test(b.jp)&&!b.truncated&&b.ocrScore>=.62)}))
+    const predicted=blocks.map(b=>({...b,on:!!b.approved||(!b.extra&&/[ぁ-龯]/.test(b.jp)&&!b.truncated&&(!b.disputedNumbers||b.sourceEdited)&&b.ocrScore>=.62)}))
     current.paint=prepareRepair({...current,det:{...det,blocks:predicted}},vision,{...opts,cacheDir:story.where,id},story.fx)
       .catch(e=>{console.warn('Retrying artwork repair.',e.message)})
   }
@@ -190,21 +214,41 @@ async function finish(current,next,bench=false){
     scene=await review(page,blocks,story,id,{...opts,gpuLayers:layers,session,portraitCount:current.cast?.length||0},blocks.some(b=>!b.extra&&/[ぁ-龯]/.test(b.jp))?coming:[]);
     scene.requestedLayers=layers;scene.reviewThreads=session.threads;scene.reviewDevice=session.layers?session.device:'CPU';scene.runtime=reviewerFile(opts);
     guardReviewOrder(blocks,known,story.glossary);
+    checkAppearance(page,blocks,scene,known);
     checkAttribution(blocks,scene,known);
+  }
+  const savedTracks=!opts.review&&portraitCache?.store(story.where,id).get()
+  if(savedTracks){
+    current.tracks=savedTracks
+    current.chapter=path.dirname(files[0])
+    current.cast=trackPage(current,{...story.names,...story.glossary})
+    connectCast([current],recent.flatMap(p=>p.cast))
+    linkPortraits(current,recent)
+    recent.push({cast:current.cast,det:{blocks},id,chapter:current.chapter})
+    if(recent.length>4)recent.shift()
+    scene={cast:[],links:[],summary:'',tracking:'visual'}
+    times.track=seconds(t);t=performance.now()
   }
   times.review=seconds(t);t=performance.now();
   const earlier=opts.history?previous(story.boundary?story.runPages:story.pages,id).slice(-80).flatMap(p=>story.dialogue(p)):[];
   editPage(blocks,earlier,story.glossary,reading);
   const names={...story.names,...story.glossary};
   useTerms(blocks,current.hints||[],names)
+  shortAddresses(blocks,earlier,names,opts.keepHonorifics)
   for(const b of blocks)localizeAddress(b,names,opts.keepHonorifics);
   if(scene){
     const confirmed=new Set(blocks.filter(b=>story.reviews.get(id)?.some(f=>f.index===b.index&&f.speaker)).map(b=>b.index))
     applyCast(blocks,scene,current.cast,confirmed)
     recoverTurns(current,current.voices||[],confirmed)
+    resolveSpeakers(blocks,confirmed,scene)
     if(current.trackError)scene.tracking='failed';
   }
+  if(!scene&&!opts.review)resolveSpeakers(blocks,new Set(story.reviews.get(id)?.filter(f=>f.speaker).map(f=>f.index)))
   normalizeNames(blocks,story.glossary,opts.keepHonorifics);
+  if(search?.match){
+    current.webTerms=catalogTerms(search.match,blocks,names,story.reviews.get(id))
+    if(Object.keys(current.webTerms).length||blocks.some(b=>b.catalogTitle||b.catalogCredit))current.catalogId=search.match.id
+  }
   effects(blocks,story.fx,opts);
   const cropStats={calls:0,reused:0,skipped:0}
   const effectOptions={...opts,visionEngine:vision,tracks:current.tracks,cropStats,
@@ -241,8 +285,9 @@ async function finish(current,next,bench=false){
   const name=label.slice(-82)+'-'+id.slice(0,7)+'-'+opts.profile;
   const relative=path.relative(input,path.dirname(files[0]));
   const chapterFolder=relative&&!relative.startsWith('..')&&!path.isAbsolute(relative)?relative:null;
-  const proj={chapterFolder,format:pageFormat,readingVersion:readingVersion(story.edits.get(id)),id,name,book:opts.book,profile:opts.profile,width:page.width,height:page.height,
-    blocks,strokes,scene,terms:story.glossary,addTerms:fixes?.addTerms||{},historyLinesUsed:history.length,followingLinesUsed:coming.length,network:'no server or external inference',devices:current.info||tx.info||{model:'approved text only'},vision:vision.backends};
+  const proj={chapterFolder,format:pageFormat,groupingVersion:fixes?.groupingVersion??(fixes?1:2),readingVersion:readingVersion(story.edits.get(id)),id,name,book:opts.book,profile:opts.profile,autoEffects:opts.autoEffects,width:page.width,height:page.height,
+    blocks,strokes,scene,terms:story.glossary,addTerms:fixes?.addTerms||{},historyLinesUsed:history.length,followingLinesUsed:coming.length,network:opts.webSearch?'AniList title search, local inference':'no server or external inference',
+    ...current.catalogId&&{catalog:{url:'https://anilist.co/manga/'+current.catalogId,names:current.webTerms}},devices:current.info||tx.info||{model:'approved text only'},vision:vision.backends};
   // Compress independent editor layers in parallel. Keep memory bounded on large pages.
   const parallelPNG=!bench&&opts.html&&page.width*page.height<=8e6&&opts.threadBudget>=4&&os.freemem()>2*1024**3;
   const [png,...layers]=parallelPNG
@@ -297,6 +342,11 @@ async function batch(queue){
   if(arg['new-only']&&arg.watch)queue=unprocessed(queue);
   if(!queue.length){console.log('Place PNG, JPEG or WebP pages in '+input);return;}
   story.refresh();
+  if(opts.webSearch===true&&(!search||search.title!==story.title||search.expires<=Date.now())){
+    search=startSearch(story.where,story.title,true)
+    search.title=story.title
+    if(search.status!=='pending')console.log('Series search: '+search.status+'.')
+  }
   if(arg['no-cast'])story.names={};
   if(opts.review){
     // Exit the draft process before opening the visual model. Bound RAM by
@@ -337,7 +387,7 @@ async function batch(queue){
           const {id,det}=p
           const item={blocks:det.blocks,...stream&&{terms:story.glossary},scene:{
             history:opts.history?story.history(id,det.blocks):[],notes:story.notes,
-            next:opts.nextPage?next?.det.blocks.filter(b=>!b.extra&&b.jp).slice(0,6).map(b=>b.jp):[]
+            next:opts.nextPage?next?.det.blocks.filter(b=>!b.extra&&!b.catalogCredit&&b.creditParent==null&&b.jp).slice(0,6).map(b=>b.jp):[]
           }}
           items.push(item)
           stream?.push(item)
@@ -414,6 +464,7 @@ async function batch(queue){
         connectCast(group,anchors||[])
         const hints=inferTerms(group,{...story.names,...story.glossary})
         for(const p of group){p.hints=hints;p.chapter=path.dirname(p.files[0])}
+        group.forEach((p,i)=>linkPortraits(p,group.slice(Math.max(0,i-4),i)))
         const voices=voiceExamples(group)
         for(const p of group)p.voices=voices
         group[0].times.track=seconds(tracking)
@@ -458,6 +509,8 @@ async function batch(queue){
     }
     return;
   }
+  recent.length=0
+  portraitCache=opts.trackCharacters&&!arg['no-cast']&&hasMagi(modelDir)?new Magi(modelDir,opts):null
   if(vision.prefetchOCR&&queue.length>1){
     if(queue.length>=4&&!(tx instanceof FastWorker)&&!tx.gen&&!arg.watch){
       try{tx=new FastWorker(tx)}catch(e){console.warn('Using local drafts.',e.message)}
@@ -546,7 +599,7 @@ async function start(){
   const ahead=opts.profile==='fast'&&opts.gpu!=='cpu'&&opts.overlapRepair!==false&&opts.threadBudget>=10&&os.freemem()>=(opts.repairMinRamGiB??6)*1024**3;
   const prefetch=ahead&&opts.overlapDraft!==false&&!arg.benchmark&&opts.vision==='dml'&&opts.threadBudget>=12&&
     opts.localCUDA&&os.freemem()>=(opts.fastMinRamGiB??8)*1024**3&&hardware.freeWithinTargetMiB>=(opts.fastMinVramMiB??6000)
-  const slots=prefetch?Math.min(opts.ocrThreads,opts.shared):0
+  const slots=prefetch?Math.min(opts.ocrThreads,opts.shared,Math.floor((opts.threadBudget-opts.shared)/2)):0
   const repair=ahead?Math.min(opts.repairThreads,opts.threadBudget-opts.shared-slots):opts.repairThreads;
   vision=new Vision(modelDir,{...opts,threads:slots||opts.threads,ocrThreads:slots||opts.ocrThreads,repairThreads:repair});
   vision.prefetchOCR=prefetch
