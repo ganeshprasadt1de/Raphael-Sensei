@@ -57,6 +57,7 @@ partial class Shelf {
         int unit=Math.Max(18,Math.Min(40,(w-40)/9));
         using(var title=new Font("Georgia",unit,FontStyle.Bold,GraphicsUnit.Pixel))
         using(var small=new Font("Segoe UI",13,FontStyle.Bold,GraphicsUnit.Pixel)){
+            g.DrawString(BuildVersion,small,Brushes.White,25,h-29);
             g.DrawString(Brand,title,Brushes.White,22,h-(portraits.Length>1?120:84));
             if(portraits.Length>1)
                 g.DrawString((artIndex+1).ToString("00")+"   /   "+portraits.Length.ToString("00"),small,Brushes.White,25,h-56);
@@ -204,7 +205,7 @@ partial class Shelf {
         chapters.DrawMode=DrawMode.OwnerDrawFixed;chapters.ItemHeight=82;chapters.HorizontalScrollbar=false;
         chapters.BorderStyle=BorderStyle.None;chapters.Font=new Font("Segoe UI",16,FontStyle.Bold,GraphicsUnit.Pixel);
         chapters.DrawItem+=DrawChapter;
-        foreach(var b in new[]{updates,editNames,create,read,add,input,output,phone,themeButton,sortButton,queueButton,refresh,run,details}){
+        foreach(var b in new[]{settingsButton,updates,editNames,create,read,add,input,output,phone,themeButton,sortButton,queueButton,refresh,run,details}){
             b.AutoSize=false;b.Padding=Padding.Empty;b.Cursor=Cursors.Hand;
             b.Font=new Font("Segoe UI",14,FontStyle.Bold,GraphicsUnit.Pixel);
             bool primary=b==read||b==add;
@@ -212,7 +213,7 @@ partial class Shelf {
             b.FlatAppearance.MouseOverBackColor=primary?Color.FromArgb(31,68,145):pale;
         }
         create.Text="+  New series";
-        Controls.AddRange(new Control[]{head,updates,editNames,create,series,style,titles,lettering,mode,drop,
+        Controls.AddRange(new Control[]{head,settingsButton,updates,editNames,create,series,style,titles,lettering,mode,drop,
             input,run,chapter,phone,themeButton,sortButton,queueButton,refresh,chapters,empty,read,output,details,log,portrait});
         dark=File.Exists(ThemeFile)&&File.ReadAllText(ThemeFile)=="dark";
         updateTheme=()=>{
@@ -227,7 +228,7 @@ partial class Shelf {
             mode.ForeColor=lettering.ForeColor=ink;
             status.BackColor=drop.BackColor=pale;status.ForeColor=empty.ForeColor=log.ForeColor=muted;
             themeButton.Text=dark?"Light":"Dark";
-            foreach(var b in new[]{updates,editNames,create,read,add,input,output,phone,themeButton,sortButton,queueButton,refresh,run,details}){
+            foreach(var b in new[]{settingsButton,updates,editNames,create,read,add,input,output,phone,themeButton,sortButton,queueButton,refresh,run,details}){
                 bool primary=b==read||b==add;
                 b.BackColor=primary?teal:surface;b.ForeColor=primary?Color.White:(dark?ink:teal);
                 b.FlatAppearance.BorderColor=primary?teal:edge;b.FlatAppearance.MouseOverBackColor=primary?Color.FromArgb(31,68,145):pale;
@@ -244,6 +245,7 @@ partial class Shelf {
             prev.SetBounds(rail-109,h-66,36,36);next.SetBounds(rail-65,h-66,36,36);
             head.Location=new Point(x,13);create.SetBounds(right-137,18,137,36);
             phone.SetBounds(right-251,18,106,36);themeButton.SetBounds(right-335,18,76,36);
+            settingsButton.SetBounds(right-380,56,96,26);
             updates.SetBounds(right-276,56,155,26);
             editNames.SetBounds(right-113,56,113,26);
             series.Location=new Point(x,60);style.Location=new Point(x,210);
@@ -270,5 +272,123 @@ partial class Shelf {
         Shown+=(s,e)=>arrange();
         FormClosed+=(s,e)=>{foreach(var t in tiles.Values)t.Dispose();ClearCovers();if(artwork!=null)artwork.Dispose();};
         ResumeLayout();arrange();
+    }
+}
+
+partial class Shelf {
+    void ShowSettings(){
+        using(var dialog=SettingsDialog())dialog.ShowDialog(this);
+    }
+    Form SettingsDialog(){
+        var file=Path.Combine(root,"settings.json");
+        Func<Dictionary<string,object>> load=()=>json.Deserialize<Dictionary<string,object>>(File.ReadAllText(file));
+        var stored=load();
+        var dialog=new Form{Text=Brand+"   /   Settings",Icon=Icon,Font=Font,BackColor=BackColor,ForeColor=ink,
+            ClientSize=new Size(540,480),StartPosition=FormStartPosition.CenterParent,
+            FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false};
+        Func<string,int,int,int,Button> button=(text,x,y,w)=>{
+            var b=ActionButton(text);
+            b.AutoSize=false;b.Padding=Padding.Empty;b.SetBounds(x,y,w,36);
+            b.FlatAppearance.BorderColor=edge;b.FlatAppearance.MouseOverBackColor=pale;
+            dialog.Controls.Add(b);return b;
+        };
+        var performance=button("Performance",22,18,150);
+        var parallel=button("Parallel tasks",180,18,150);
+        var basic=new Panel{Bounds=new Rectangle(22,66,496,343),BackColor=surface};
+        var extra=new Panel{Bounds=basic.Bounds,BackColor=surface};
+        dialog.Controls.AddRange(new Control[]{basic,extra});
+        Action<bool> select=first=>{
+            basic.Visible=first;extra.Visible=!first;
+            performance.BackColor=first?teal:surface;
+            performance.ForeColor=first?Color.White:ink;
+            parallel.BackColor=first?surface:teal;parallel.ForeColor=first?ink:Color.White;
+            performance.FlatAppearance.MouseOverBackColor=first?teal:pale;
+            parallel.FlatAppearance.MouseOverBackColor=first?pale:teal;
+        };
+        performance.Click+=(s,e)=>select(true);parallel.Click+=(s,e)=>select(false);select(true);
+        var defaults=new List<Action>();
+        var saveFields=new List<Action<Dictionary<string,object>>>();
+        Action<Panel,string,int,int,int,int> label=(panel,text,x,y,w,h)=>{
+            panel.Controls.Add(new Label{Text=text,Bounds=new Rectangle(x,y,w,h),ForeColor=ink,TextAlign=ContentAlignment.MiddleLeft});
+        };
+        Action<Panel,string,string,int,int,int,int,int> number=(panel,key,title,x,y,initial,min,max)=>{
+            var n=new NumericUpDown{Name=key,AccessibleName=title,Minimum=min,Maximum=max,BackColor=BackColor,ForeColor=ink};
+            n.SetBounds(x,y,94,26);
+            var current=stored.ContainsKey(key)&&stored[key]!=null?Convert.ToDecimal(stored[key]):initial;
+            n.DecimalPlaces=current==Decimal.Truncate(current)?0:2;
+            n.Value=Math.Min(max,Math.Max(min,current));
+            panel.Controls.Add(n);
+            defaults.Add(()=>n.Value=initial);
+            saveFields.Add(data=>{if(n.Value!=current)data[key]=n.Value;});
+        };
+        string machine="Hardware details appear after the first device check.";
+        try{
+            var plan=json.Deserialize<Dictionary<string,object>>(File.ReadAllText(Path.Combine(root,"runtime","hardware.json")));
+            var gpu=plan["gpu"] as Dictionary<string,object>;
+            machine=plan["available"]+" CPU threads"+(plan.ContainsKey("ramGiB")?"   /   "+plan["ramGiB"]+" GiB RAM":"")+
+                "\n"+(gpu==null?"CPU translation":gpu["name"]+"   /   "+gpu["total"]+" MiB");
+        }catch(IOException){}catch(ArgumentException){}
+        label(basic,machine,18,6,460,52);
+        int row=66;
+        Action<string,string> percent=(key,title)=>{
+            label(basic,title,18,row,280,25);
+            number(basic,key,title,336,row,75,1,100);
+            label(basic,"%",440,row,32,25);row+=39;
+        };
+        percent("threadPercent","CPU threads");
+        percent("gpuMemoryPercent","GPU memory budget");
+        percent("gpuUsagePercent","NVIDIA GPU usage target");
+        label(basic,"Process priority",18,row,210,25);
+        var priority=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,AccessibleName="Process priority",
+            BackColor=BackColor,ForeColor=ink,FlatStyle=FlatStyle.Flat};
+        priority.Items.AddRange(new[]{"High","Normal","Background"});
+        priority.SetBounds(336,row,140,26);basic.Controls.Add(priority);
+        priority.SelectedIndex=stored.ContainsKey("priority")?Array.IndexOf(new[]{"high","normal","background"},stored["priority"] as string):0;
+        if(priority.SelectedIndex<0)priority.SelectedIndex=0;
+        defaults.Add(()=>priority.SelectedIndex=0);
+        int currentPriority=priority.SelectedIndex;
+        saveFields.Add(data=>{if(priority.SelectedIndex!=currentPriority)data["priority"]=priority.Text.ToLowerInvariant();});
+        label(basic,"GPU usage can spike during a task. The app spaces out work when NVIDIA reports usage above the target. At 100%, work runs without pauses.\n\nChanges apply to the next translation.",18,224,460,110);
+        label(extra,"Minimum free memory for running tasks together",18,6,462,30);
+        label(extra,"Task",18,40,210,25);
+        label(extra,"RAM (GiB)",262,40,100,25);
+        label(extra,"GPU (MiB)",376,40,110,25);
+        row=72;
+        Action<string,string,int,int> threshold=(key,title,ram,vram)=>{
+            label(extra,title,18,row,230,25);
+            number(extra,key+"MinRamGiB",title+" RAM in GiB",262,row,ram,2,4096);
+            if(vram>0)number(extra,key+"MinVramMiB",title+" GPU memory in MiB",376,row,vram,1,1048576);
+            row+=37;
+        };
+        threshold("fast","Fast translation",8,6000);
+        threshold("draft","Quality translation",8,12000);
+        threshold("repair","Artwork repair",6,10500);
+        threshold("tracking","Character tracking",10,0);
+        threshold("dualTracking","Tracking with two workers",12,0);
+        label(extra,"Fast translation also needs the RAM listed for artwork repair. Fast checks GPU space within your budget. Quality checks free GPU memory. Lower limits can increase memory pressure.",18,257,462,79);
+        var reset=button("Restore defaults",22,426,151);
+        reset.Click+=(s,e)=>{foreach(var restore in defaults)restore();};
+        var cancel=button("Cancel",314,426,94);
+        cancel.DialogResult=DialogResult.Cancel;dialog.CancelButton=cancel;
+        var save=button("Save",416,426,102);
+        save.BackColor=save.FlatAppearance.MouseOverBackColor=teal;save.ForeColor=Color.White;
+        dialog.AcceptButton=save;
+        save.Click+=(s,e)=>Safe(()=>{
+            var latest=load();
+            var before=json.Serialize(latest);
+            foreach(var field in saveFields)field(latest);
+            if(Convert.ToDecimal(latest.ContainsKey("dualTrackingMinRamGiB")?latest["dualTrackingMinRamGiB"]:12)<
+               Convert.ToDecimal(latest.ContainsKey("trackingMinRamGiB")?latest["trackingMinRamGiB"]:10)){
+                select(false);MessageBox.Show(dialog,"Two workers need at least the memory set for one worker.",Brand);return;
+            }
+            if(before==json.Serialize(latest)){dialog.DialogResult=DialogResult.OK;return;}
+            var temp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
+            try{
+                File.WriteAllText(temp,json.Serialize(latest),new System.Text.UTF8Encoding(false));
+                File.Replace(temp,file,null);
+            }finally{if(File.Exists(temp))File.Delete(temp);}
+            dialog.DialogResult=DialogResult.OK;
+        });
+        return dialog;
     }
 }

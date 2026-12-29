@@ -40,7 +40,7 @@ function add(file){
 }
 try{
   const config=path.join(import.meta.dirname,'settings.json');
-  const settings=readJSON(config);
+  let settings=readJSON(config);
   const mode=process.argv[4]||settings.profile;
   if(!['fast','quality'].includes(mode))throw Error('Choose Fast or Quality.');
   const missing=missingModels(mode,import.meta.dirname);
@@ -60,6 +60,7 @@ try{
     }
   }
   importChapters(input,undefined,imported,cache);
+  settings=readJSON(config);
   const preset=process.argv[3];
   if(settings.profile!==mode||settings.lettering!==preset){
     if(['manga','classic'].includes(preset))settings.lettering=preset;

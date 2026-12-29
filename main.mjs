@@ -1,6 +1,6 @@
 import {shelf} from './lib/shelf.mjs'
 import {exportChapters} from './lib/strips.mjs'
-import {cropReader,trackingWorkers} from './lib/review-work.mjs'
+import {cropReader,trackingWorkers,draftAllocation} from './lib/review-work.mjs'
 import {duration} from './lib/duration.mjs'
 import {inferTerms,useTerms} from './lib/terms.mjs'
 import {Magi} from './lib/magi.mjs'
@@ -180,13 +180,14 @@ async function finish(current,next,bench=false){
       const layers=await reviewLayers(device,opts,modelDir);
       const threads=vision.parallelPaint?opts.shared:opts.threads;
       console.log('Visual review: '+(layers?device.name+' ('+device.id+')':'CPU')+'.');
-      session=new ReviewSession(story.where,layers,threads,reviewerFile(opts),device?.id);
+      session=new ReviewSession(story.where,layers,threads,reviewerFile(opts),device?.id,opts);
+      session.maxTokens=vision.reviewLimit;
     }
     const layers=session.layers;
     const known=new Set(blocks.filter(b=>b.speaker).map(b=>b.index));
     // ReviewSession waits for the model's confirmed history reset.
     // A fixed delay here only stalls the next page.
-    scene=await review(page,blocks,story,id,{...opts,gpuLayers:layers,session},blocks.some(b=>!b.extra&&/[ぁ-龯]/.test(b.jp))?coming:[]);
+    scene=await review(page,blocks,story,id,{...opts,gpuLayers:layers,session,portraitCount:current.cast?.length||0},blocks.some(b=>!b.extra&&/[ぁ-龯]/.test(b.jp))?coming:[]);
     scene.requestedLayers=layers;scene.reviewThreads=session.threads;scene.reviewDevice=session.layers?session.device:'CPU';scene.runtime=reviewerFile(opts);
     guardReviewOrder(blocks,known,story.glossary);
     checkAttribution(blocks,scene,known);
@@ -242,13 +243,16 @@ async function finish(current,next,bench=false){
   const chapterFolder=relative&&!relative.startsWith('..')&&!path.isAbsolute(relative)?relative:null;
   const proj={chapterFolder,format:pageFormat,readingVersion:readingVersion(story.edits.get(id)),id,name,book:opts.book,profile:opts.profile,width:page.width,height:page.height,
     blocks,strokes,scene,terms:story.glossary,addTerms:fixes?.addTerms||{},historyLinesUsed:history.length,followingLinesUsed:coming.length,network:'no server or external inference',devices:current.info||tx.info||{model:'approved text only'},vision:vision.backends};
-  const png=encodePNG(canvas);
+  // Compress independent editor layers in parallel. Keep memory bounded on large pages.
+  const parallelPNG=!bench&&opts.html&&page.width*page.height<=8e6&&opts.threadBudget>=4&&os.freemem()>2*1024**3;
+  const [png,...layers]=parallelPNG
+    ?await Promise.all([canvas,page,bg].map(c=>encodePNG(c,true))):[encodePNG(canvas)];
   times.drawPNG=seconds(t);t=performance.now();
   const target=path.join(outDir,name);
   if(!bench){
     fs.writeFileSync(target+'.png.tmp',png);
     fs.renameSync(target+'.png.tmp',target+'.png');
-    if(opts.html)fs.writeFileSync(target+'.html',html(page,bg,proj));
+    if(opts.html)fs.writeFileSync(target+'.html',html(page,bg,proj,layers.map(b=>'data:image/png;base64,'+b.toString('base64'))));
   }
   times.save=seconds(t);
   const total=+Object.values(times).reduce((a,b)=>a+b,0).toFixed(3);
@@ -314,12 +318,14 @@ async function batch(queue){
         if(budget&&queue.length-cursor>=3&&(!vision.sessions.decoder_model||vision.opts.ocrThreads<=budget)){
           // Overlap one ordered draft stream with OCR. The two large models
           // never share VRAM. Divide the current CPU budget across workers.
-          // Each Magi worker owns four CPU threads. Keep at least four for OCR.
+          // Reserve the running OCR pool before assigning new tracking workers.
           const workers=opts.trackCharacters&&opts.overlapTracking!==false&&opts.shared>=4&&hasMagi(modelDir)
-            ?trackingWorkers(budget,os.freemem(),queue.length-cursor,vision.sessions.decoder_model?vision.opts.ocrThreads:0):0
-          const slots=budget-4*workers
+            ?trackingWorkers(budget,os.freemem(),queue.length-cursor,vision.sessions.decoder_model?vision.opts.ocrThreads:0,opts):0
+          const allocation=draftAllocation(budget,opts.shared,workers,vision.sessions.decoder_model?vision.opts.ocrThreads:0)
+          draftOpts.trackingThreads=allocation.tracking
+          const slots=Math.min(opts.ocrThreads,allocation.ocr)
           vision.opts={...opts,threads:Math.min(opts.threads,slots),ocrThreads:slots}
-          draftOpts.threads=opts.shared
+          draftOpts.threads=allocation.draft
           writeJSON(job,config)
           if(workers){
             prepareCrop(modelDir)
@@ -414,6 +420,8 @@ async function batch(queue){
         const overlap=opts.threadBudget>=6&&canOverlap(parallel,free);
         vision.opts={...vision.opts,repairThreads:overlap?parallel.repairThreads:opts.repairThreads};
         vision.parallelPaint=overlap;
+        // Bound runaway generations using the largest page in this group.
+        vision.reviewLimit=Math.min(1550,Math.max(512,...group.map(p=>220+72*p.det.blocks.filter(b=>!b.extra).length)))
         const schedule=async p=>{
           const reload=performance.now();
           if(idFor(p.files)!==p.id)throw Error('Source changed during translation. Run again.');
@@ -526,6 +534,7 @@ async function start(){
   configure(opts);
   opts.localCUDA=localCUDA(opts);
   const hardware=refreshHardware(opts);
+  opts.gpuName=hardware.gpu?.name;
   story=new Story(library,opts.book,{fresh:arg.fresh||arg.benchmark,save:opts.history&&!arg.benchmark});
   if(!arg.library&&!arg.input&&!arg.out&&!arg.benchmark){
     folders=shelf(story.where)
@@ -534,9 +543,9 @@ async function start(){
   }
   fs.mkdirSync(input,{recursive:true});fs.mkdirSync(outDir,{recursive:true});
   if(path.resolve(outDir)===path.resolve(input))throw Error('Choose a different output folder.');
-  const ahead=opts.profile==='fast'&&opts.gpu!=='cpu'&&opts.overlapRepair!==false&&opts.threadBudget>=10&&os.freemem()>=6*1024**3;
+  const ahead=opts.profile==='fast'&&opts.gpu!=='cpu'&&opts.overlapRepair!==false&&opts.threadBudget>=10&&os.freemem()>=(opts.repairMinRamGiB??6)*1024**3;
   const prefetch=ahead&&opts.overlapDraft!==false&&!arg.benchmark&&opts.vision==='dml'&&opts.threadBudget>=12&&
-    opts.localCUDA&&os.freemem()>=8*1024**3&&hardware.freeWithinTargetMiB>=6000
+    opts.localCUDA&&os.freemem()>=(opts.fastMinRamGiB??8)*1024**3&&hardware.freeWithinTargetMiB>=(opts.fastMinVramMiB??6000)
   const slots=prefetch?Math.min(opts.ocrThreads,opts.shared):0
   const repair=ahead?Math.min(opts.repairThreads,opts.threadBudget-opts.shared-slots):opts.repairThreads;
   vision=new Vision(modelDir,{...opts,threads:slots||opts.threads,ocrThreads:slots||opts.ocrThreads,repairThreads:repair});

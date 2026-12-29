@@ -41,11 +41,11 @@ Set-Location Raphael-Sensei
 
 ## CPU and graphics settings
 
-Setup, startup and each translation check the current computer. The app saves the result in `runtime/hardware.json`. The app uses 75% of the available CPU threads, rounded down to at least one. Translation requests High priority. You can reopen the app after switching graphics adapters. Choose **Activity** to see the current settings.
+Open **Settings** in the library. Under **Performance**, CPU threads, GPU memory and NVIDIA GPU usage each default to 75%. Choose 1% to 100% and select **Save**. Changes apply to the next translation. **Restore defaults** resets both tabs. Select **Cancel** to discard changes.
 
-The app checks the available graphics adapters. Translation and visual review aim to leave 25% of video memory free. Actual GPU use varies with the model and page. The CPU takes over if GPU acceleration fails.
+The app checks your hardware at startup and before translation. It rounds the CPU thread count down, with at least one thread. The GPU memory budget guides model loading. The usage target spaces out new work when NVIDIA reports high activity. Individual tasks can exceed the target. At 100%, the app skips usage checks.
 
-To adjust performance, close the app and open `settings.json`. Set `threadPercent` and `gpuMemoryPercent` from 1 to 100. Choose `"high"`, `"normal"` or `"background"` for `priority`. Keep `threads`, `ocrThreads`, `repairThreads`, `gpuLayers`, `adapter` and `gpu` at `"auto"` to adapt to each computer.
+**Parallel tasks** sets the free memory needed to run work together. Artwork repair requires 6 GiB of free RAM by default. Fast translation also checks that limit and looks for 6,000 MiB within the GPU budget. Quality translation checks for 12,000 MiB of free GPU memory. Lower limits can increase memory pressure. The app also checks thread capacity and driver support.
 
 ## Library artwork
 

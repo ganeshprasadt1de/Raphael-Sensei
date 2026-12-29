@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using System.Drawing;
@@ -13,8 +13,8 @@ using System.Runtime.InteropServices;
 
 [assembly: System.Reflection.AssemblyTitle("Raphael Sensei")]
 [assembly: System.Reflection.AssemblyProduct("Raphael Sensei")]
-[assembly: System.Reflection.AssemblyInformationalVersion("0.1.0-beta.7")]
-[assembly: System.Reflection.AssemblyVersion("0.1.0.15")]
+[assembly: System.Reflection.AssemblyInformationalVersion("0.1.0-beta.8")]
+[assembly: System.Reflection.AssemblyVersion("0.1.0.16")]
 partial class Shelf : Form {
     const string Brand="Raphael Sensei";
     static readonly string home=AppDomain.CurrentDomain.BaseDirectory;
@@ -41,6 +41,9 @@ partial class Shelf : Form {
     readonly Button output=ActionButton("Output folder");
     readonly Button input=ActionButton("Input folder");
     readonly Button refresh=ActionButton("Refresh");
+    static readonly string BuildVersion="v"+((System.Reflection.AssemblyInformationalVersionAttribute)
+        Attribute.GetCustomAttribute(typeof(Shelf).Assembly,typeof(System.Reflection.AssemblyInformationalVersionAttribute))).InformationalVersion;
+    readonly Button settingsButton=ActionButton("Settings");
     readonly Button updates=ActionButton("Check for updates");
     bool updating;
     bool UpdateIdle(){
@@ -182,6 +185,7 @@ partial class Shelf : Form {
         titles.SelectedIndexChanged+=(s,e)=>Safe(Reload);
         chapters.SelectedIndexChanged+=(s,e)=>read.Enabled=Choice!=null;
         editNames.Click+=(s,e)=>Safe(EditNames);
+        settingsButton.Click+=(s,e)=>Safe(ShowSettings);
         updates.Click+=(s,e)=>CheckUpdates();
         create.Click+=(s,e)=>Safe(NewSeries);
         add.Click+=(s,e)=>Safe(Pick);
