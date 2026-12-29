@@ -1,3 +1,4 @@
+import {consensus,classifyColumns,staggeredColumns} from './lib/reading-consensus.mjs'
 import {shelf} from './lib/shelf.mjs'
 import {exportChapters} from './lib/strips.mjs'
 import {cropReader,trackingWorkers,draftAllocation} from './lib/review-work.mjs'
@@ -19,7 +20,7 @@ import {margins} from './lib/margins.mjs'
 import {editPage} from './lib/editorial.mjs'
 import {reading,previous} from './lib/review.mjs'
 import './lib/offline.mjs';
-import {startSearch,catalogTerms,creditRows,restoreCredits} from './lib/catalog.mjs'
+import {startSearch,conflictingCover,catalogTerms,creditRows,restoreCredits} from './lib/catalog.mjs'
 import {checkAppearance,checkAttribution} from './lib/attribution.mjs';
 import {panelRows} from './lib/panels.mjs';
 import {ReviewSession} from './lib/session.mjs';
@@ -40,7 +41,7 @@ import {execFileSync} from 'node:child_process';
 import {makePage,Vision} from './lib/vision.mjs';
 import {clean} from './lib/cleanup.mjs';
 import {FastWorker} from './lib/fast-worker.mjs'
-import {Translator} from './lib/translator.mjs';
+import {Translator,MODELS,japanese} from './lib/translator.mjs';
 import {appName,pageFormat} from './lib/app.mjs';
 import {Story,readJSON,writeJSON} from './lib/story.mjs';
 import {compose,html,updateLayout} from './lib/compose.mjs';
@@ -101,6 +102,11 @@ function nvidia(){
     encoding:'utf8',timeout:6000,windowsHide:true}).trim();}catch{return 'nvidia-smi unavailable';}
 }
 let story,vision,tx,session,search;
+function beginSearch(){
+  const state=startSearch(story.where,story.title,true,true)
+  state.title=story.title
+  return state
+}
 async function trackGroup(group){
   if(!opts.trackCharacters)return;
   if(!hasMagi(modelDir)){console.warn('Missing Magi files. Character tracking unavailable.');return;}
@@ -122,7 +128,16 @@ function pageLabel(files){
   const prefix=(!sub||sub.startsWith('..')||path.isAbsolute(sub)||fs.existsSync(path.join(path.dirname(files[0]),'.complete')))?'':sub.replace(/[\\/]/g,'_')+'-';
   return prefix+path.parse(files[0]).name+(files.length>1?'-joined':'');
 }
-let portraitCache
+const confirmedSpelling=new Map()
+let queueSingleChapter,portraitCache,coverQueue,owner,fastQueue=0
+function warmFast(){
+  if(!fastQueue)return
+  if(fastQueue>=4&&!(tx instanceof FastWorker)&&!tx.gen&&!arg.watch){
+    try{tx=new FastWorker(tx)}catch(e){console.warn('Using local drafts.',e.message)}
+  }
+  warmRepair(fastQueue)
+  fastQueue=0
+}
 const recent=[]
 let savedCount=0,jobTotal=0;
 async function prepare(files,deferStory=false) {
@@ -133,24 +148,67 @@ async function prepare(files,deferStory=false) {
   const edit=story.edits.get(id),version=readingVersion(edit),grouping=edit?.groupingVersion??(edit?1:2);
   const store=!arg.benchmark&&cache(story.where,'ocr',[id,'offset-v2',grouping,story.edits.has(id),version,opts.vision,opts.gpuOCR,opts.threshold,opts.effects,opts.adapter],['comic-text-detector.onnx','encoder_model.onnx','decoder_model.onnx','vocab.txt'].map(f=>'models/'+f));
   let det=store&&store.get();
+  if(det?.columnBounds===true&&det.blocks.some(b=>b.staggered))det=null
+  const cached=!!det
+  let boundsChanged=false
   if(det){
     const bytes=Buffer.from(det.seg,'base64');
     det.seg=new Float32Array(bytes.length);
     for(let i=0;i<bytes.length;i++)det.seg[i]=bytes[i]===2?1:bytes[i]===1?.3:0;
     times.ocrCache=seconds(t);
   }else{
+    warmFast()
     det=await vision.detect(page);times.detect=seconds(t);t=performance.now();
     det.blocks=joinFragments(det.blocks,page).flatMap(b=>version===2&&grouping===2?splitBalloons(b,det,columnSplit):columnSplit(b,det,true));
     if(version===2&&grouping===2)det.blocks=verticalEffects(det.blocks,page,det);
     await vision.ocr(page,det.blocks);await margins(page,det.blocks,vision);
     if(version===2){await reread(page,det,vision);if(grouping===2)await recoverText(page,det,vision);}
     times.ocr=seconds(t);
-    if(store){
-      t=performance.now();
-      const bytes=Buffer.allocUnsafe(det.seg.length);
-      for(let i=0;i<bytes.length;i++)bytes[i]=det.seg[i]>.39?2:det.seg[i]>.18?1:0;
-      store.put({...det,seg:bytes.toString('base64')});
-      times.cacheWrite=seconds(t);
+  }
+  // Measure after the primary read and layout recovery on both cache paths.
+  if(!edit&&version===2&&!det.columnBounds){
+    const adjusted=staggeredColumns(det)
+    if(adjusted.length){
+      const stamp=performance.now()
+      await vision.ocr(page,adjusted.map(([,r])=>r))
+      for(const [b,r] of adjusted){
+        if(r.truncated||!(r.ocrScore>=.95&&r.ocrScore>b.ocrScore))continue
+        delete b.truncated
+        Object.assign(b,r)
+      }
+      boundsChanged=true
+      times.columnOCR=seconds(stamp)
+    }
+  }
+  let refined=false
+  if(!edit&&version===2&&det.consensus!==2){
+    const stamp=performance.now()
+    refined=await consensus(page,det.blocks,vision,det)
+    if(refined)times.consensus=seconds(stamp)
+  }
+  if(store&&(!cached||refined||boundsChanged)){
+    t=performance.now()
+    const bytes=Buffer.allocUnsafe(det.seg.length)
+    for(let i=0;i<bytes.length;i++)bytes[i]=det.seg[i]>.39?2:det.seg[i]>.18?1:0
+    store.put({...det,columnBounds:2,consensus:2,seg:bytes.toString('base64')})
+    times.cacheWrite=seconds(t)
+  }
+  if(!edit&&version===2)classifyColumns(det.blocks)
+  // Bind one catalog result to the chapter, even when OCR was cached.
+  if(search?.status==='pending'){
+    const lookup=performance.now()
+    await search.ready
+    times.catalogWait=seconds(lookup)
+    console.log('Series search: '+search.status+'.')
+  }
+  if(coverQueue){
+    const queue=coverQueue
+    coverQueue=null
+    if(conflictingCover(search?.match,det.blocks,page.height)){
+      console.warn('Cover credits conflict with the series. Check the archive title.')
+      search={status:'conflict'}
+      owner=story
+      story=owner.isolate(queue.map(files=>idFor(files)))
     }
   }
   if(edit)restoreCredits(det.blocks,edit.blocks)
@@ -195,7 +253,24 @@ async function finish(current,next,bench=false){
     current.paint=prepareRepair({...current,det:{...det,blocks:predicted}},vision,{...opts,cacheDir:story.where,id},story.fx)
       .catch(e=>{console.warn('Retrying artwork repair.',e.message)})
   }
-  if(!current.drafted)await tx.translate(blocks,story.glossary,opts.history,{history,notes:story.notes,next:coming});
+  if(!current.drafted){
+    const context={history,notes:story.notes,next:coming}
+    const draft=!bench&&!arg.fresh&&opts.profile==='fast'&&cache(story.where,'translation',
+      ['fast-page-v1',id,blocks,story.glossary,opts.history,context,opts.gpu,opts.adapter],
+      ['models/'+MODELS.fast])
+    const saved=draft&&draft.get()
+    if(saved){
+      blocks.splice(0,blocks.length,...saved)
+      current.info={model:'Cached draft',profile:opts.profile}
+    }else{
+      if(blocks.some(b=>!b.extra&&!b.approved&&japanese(b.jp)))warmFast()
+      await tx.translate(blocks,story.glossary,opts.history,context)
+      // Intentional skips such as standalone punctuation are complete.
+      // Keep genuine generation failures eligible for a new translation.
+      if(draft&&blocks.every(b=>(b.on&&b.en)||b.extra||b.flags.some(f=>
+          f==='Check source'||f==='Uncertain OCR'||f==='Conflicting numeric OCR')))draft.put(blocks)
+    }
+  }
   times.translate??=seconds(t);t=performance.now();
   let scene;
   if(opts.review){
@@ -223,7 +298,7 @@ async function finish(current,next,bench=false){
   if(savedTracks){
     current.tracks=savedTracks
     current.chapter=path.dirname(files[0])
-    current.cast=trackPage(current,{...story.names,...story.glossary})
+    current.cast=trackPage(current,{...story.names,...story.glossary},search?.match?.names)
     connectCast([current],recent.flatMap(p=>p.cast))
     linkPortraits(current,recent)
     recent.push({cast:current.cast,det:{blocks},id,chapter:current.chapter})
@@ -248,8 +323,9 @@ async function finish(current,next,bench=false){
   if(!scene&&!opts.review)resolveSpeakers(blocks,new Set(story.reviews.get(id)?.filter(f=>f.speaker).map(f=>f.index)))
   normalizeNames(blocks,story.glossary,opts.keepHonorifics);
   if(search?.match){
-    current.webTerms=catalogTerms(search.match,blocks,names,story.reviews.get(id))
-    if(Object.keys(current.webTerms).length||blocks.some(b=>b.catalogTitle||b.catalogCredit))current.catalogId=search.match.id
+    current.catalogId=search.match.id
+    current.references=[]
+    current.webTerms=catalogTerms(search.match,blocks,names,story.reviews.get(id),current.references,queueSingleChapter?confirmedSpelling:undefined)
   }
   effects(blocks,story.fx,opts);
   const cropStats={calls:0,reused:0,skipped:0}
@@ -289,7 +365,7 @@ async function finish(current,next,bench=false){
   const chapterFolder=relative&&!relative.startsWith('..')&&!path.isAbsolute(relative)?relative:null;
   const proj={chapterFolder,format:pageFormat,groupingVersion:fixes?.groupingVersion??(fixes?1:2),readingVersion:readingVersion(story.edits.get(id)),id,name,book:opts.book,profile:opts.profile,autoEffects:opts.autoEffects,width:page.width,height:page.height,
     blocks,strokes,scene,terms:story.glossary,addTerms:fixes?.addTerms||{},historyLinesUsed:history.length,followingLinesUsed:coming.length,network:useCatalog?'AniList title search, local inference':'no server or external inference',
-    ...current.catalogId&&{catalog:{url:'https://anilist.co/manga/'+current.catalogId,names:current.webTerms}},devices:current.info||tx.info||{model:'approved text only'},vision:vision.backends};
+    ...current.catalogId&&{catalog:{url:'https://anilist.co/manga/'+current.catalogId,names:current.webTerms,references:current.references}},devices:current.info||tx.info||{model:'approved text only'},vision:vision.backends};
   // Compress independent editor layers in parallel. Keep memory bounded on large pages.
   const parallelPNG=!bench&&opts.html&&page.width*page.height<=8e6&&opts.threadBudget>=4&&os.freemem()>2*1024**3;
   const [png,...layers]=parallelPNG
@@ -308,8 +384,8 @@ async function finish(current,next,bench=false){
   if(!bench){
     writeJSON(target+'.json',{...proj,seconds:report,files:files.map(f=>path.basename(f))});
     if(opts.history){
-      story.commit(id,blocks,label,scene,path.basename(path.dirname(files[0])));
-      writeJSON(path.join(story.where,'context.json'),{...memory(story.pages),...characterHistory(story.pages)});
+      story.commit(id,blocks,label,scene,path.basename(path.dirname(files[0])),proj.catalog);
+      if(!owner)writeJSON(path.join(story.where,'context.json'),{...memory(story.pages),...characterHistory(story.pages)});
     }
     if(process.env.RAPHAEL_DESKTOP)console.log('Page '+(++savedCount)+' of '+jobTotal+' saved. '+needs+(needs===1?' item flagged for review.':' items flagged for review.'));
     else console.log('Saved',target+'.png',opts.html?'and editable HTML':'');
@@ -322,7 +398,7 @@ function unprocessed(queue){
   const status=new Map(story.pages.map(p=>[p.id,p]));
   return queue.filter(files=>{
     const id=idFor(files),entry=status.get(id);
-    if(!entry)return true;
+    if(!entry&&!story.excluded.has(id))return true;
     const base=path.join(outDir,pageLabel(files).slice(-82)+'-'+id.slice(0,7)+'-'+opts.profile);
     if(!fs.existsSync(base+'.png')||!fs.existsSync(base+'.json'))return true;
     if(opts.html&&!fs.existsSync(base+'.html'))return true;
@@ -341,12 +417,28 @@ function warmRepair(count){
   }catch(e){console.warn('Deferring artwork model startup.',e.message)}
 }
 async function batch(queue){
+  try{await processChapter(queue)}finally{
+    fastQueue=0
+    if(owner){
+      story=owner
+      owner=null
+      if(story.save){
+        story.persist()
+        writeJSON(path.join(story.where,'context.json'),{...memory(story.pages),...characterHistory(story.pages)})
+      }
+    }
+  }
+}
+async function processChapter(queue){
   if(arg['new-only']&&arg.watch)queue=unprocessed(queue);
   if(!queue.length){console.log('Place PNG, JPEG or WebP pages in '+input);return;}
+  confirmedSpelling.clear()
+  coverQueue=queue.every(files=>path.dirname(files[0])===path.dirname(queue[0][0]))?queue:null
+  queueSingleChapter=!!coverQueue
   story.refresh();
-  if(useCatalog&&(search?.status!=='pending'||search.title!==story.title)){
-    search=startSearch(story.where,story.title,true)
-    search.title=story.title
+  if(useCatalog){
+    if(!search?.prefetched||search.title!==story.title)search=beginSearch()
+    search.prefetched=false
     if(search.status!=='pending')console.log('Series search: '+search.status+'.')
   }
   if(arg['no-cast'])story.names={};
@@ -461,7 +553,7 @@ async function batch(queue){
         console.log('Prepared',group.length,'pages in',seconds(phaseStart),'sec. Tracking workers:',trackers.length)
         for(const p of group)if(p.tracks){
           if(!story.reviews.has(p.id))panelOrder(p.det.blocks,p.tracks.panels)
-          p.cast=trackPage(p,{...story.names,...story.glossary})
+          p.cast=trackPage(p,{...story.names,...story.glossary},search?.match?.names)
         }
         connectCast(group,anchors||[])
         const hints=inferTerms(group,{...story.names,...story.glossary})
@@ -512,12 +604,10 @@ async function batch(queue){
     return;
   }
   recent.length=0
-  portraitCache=opts.trackCharacters&&!arg['no-cast']&&hasMagi(modelDir)?new Magi(modelDir,opts):null
+  portraitCache??=opts.trackCharacters&&!arg['no-cast']&&hasMagi(modelDir)?new Magi(modelDir,opts):null
   if(vision.prefetchOCR&&queue.length>1){
-    if(queue.length>=4&&!(tx instanceof FastWorker)&&!tx.gen&&!arg.watch){
-      try{tx=new FastWorker(tx)}catch(e){console.warn('Using local drafts.',e.message)}
-    }
-    warmRepair(queue.length)
+    // Start model loading on the first miss. Cached chapters may need neither model.
+    fastQueue=queue.length
     let current=await prepare(queue[0])
     for(let i=1;i<queue.length;i++){
       // One OCR operation and one ordered translation at a time.
@@ -586,11 +676,16 @@ async function start(){
     if(!['high','normal','background'].includes(arg.priority))throw Error('Choose high, normal or background priority.')
     opts.priority=arg.priority
   }
+  story=new Story(library,opts.book,{fresh:arg.fresh||arg.benchmark,save:opts.history&&!arg.benchmark});
+  if(useCatalog&&!arg.watch&&!arg.benchmark){
+    search=beginSearch()
+    search.prefetched=true
+  }
   configure(opts);
   opts.localCUDA=localCUDA(opts);
   const hardware=refreshHardware(opts);
   opts.gpuName=hardware.gpu?.name;
-  story=new Story(library,opts.book,{fresh:arg.fresh||arg.benchmark,save:opts.history&&!arg.benchmark});
+
   if(!arg.library&&!arg.input&&!arg.out&&!arg.benchmark){
     folders=shelf(story.where)
     input=folders.input
@@ -649,5 +744,5 @@ async function start(){
 }
 try{await start();}
 catch(e){console.error(appName+':',e.message);if(process.env.MANGA_DEBUG)console.error(e.stack);process.exitCode=1;}
-finally{await vision?.process?.close();await vision?.close();await tx?.close();}
+finally{await portraitCache?.close();await vision?.process?.close();await vision?.close();await tx?.close();}
 
