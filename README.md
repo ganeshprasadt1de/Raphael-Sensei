@@ -4,10 +4,14 @@ Raphael Sensei translates Japanese manga into English on Windows. It keeps a sep
 
 ## Upgrade on Windows
 
+Choose **Check for updates** in the library. The app checks GitHub for newer Windows releases, including betas. Finish queued work and stop phone sharing before installing. Choose **Yes** to download, verify and restart. Choose **No** to keep your current version.
+
+Beta 6 and earlier versions need one manual upgrade to get the update button. Use the complete Windows ZIP.
+
 1. Close Raphael Sensei. Back up your `books`, `Manga` and `settings.json` if present.
 2. Open the folder containing `desktop.mjs`, `models` and `books`. Older installations may keep these in `MangaLocal`.
-3. Extract the Beta 6 Windows ZIP into that folder. Replace matching application files. The ZIP keeps defaults in `settings.default.json` so your settings and library stay intact.
-4. Open `Raphael-Sensei.exe` inside the updated folder. A working Beta 5 installation can launch straight away. Use `01_Setup.cmd` for missing or damaged components. Choose the modes you already have. Setup verifies existing files before downloading anything missing.
+3. Extract the latest Windows ZIP into that folder. Replace matching application files. The ZIP keeps defaults in `settings.default.json` so your settings and library stay intact.
+4. Open `Raphael-Sensei.exe` inside the updated folder. A working Beta 6 installation can launch straight away. Use `01_Setup.cmd` for missing or damaged components. Choose the modes you already have. Setup verifies existing files before downloading anything missing.
 5. Select a series. Choose **Output folder** to build chapter images from existing translations. Your reading history, edits and individual pages stay in `books`. Use **Input folder** for new chapters.
 
 ## Install on Windows

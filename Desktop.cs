@@ -13,8 +13,8 @@ using System.Runtime.InteropServices;
 
 [assembly: System.Reflection.AssemblyTitle("Raphael Sensei")]
 [assembly: System.Reflection.AssemblyProduct("Raphael Sensei")]
-[assembly: System.Reflection.AssemblyInformationalVersion("0.1.0-beta.6")]
-[assembly: System.Reflection.AssemblyVersion("0.1.0.14")]
+[assembly: System.Reflection.AssemblyInformationalVersion("0.1.0-beta.7")]
+[assembly: System.Reflection.AssemblyVersion("0.1.0.15")]
 partial class Shelf : Form {
     const string Brand="Raphael Sensei";
     static readonly string home=AppDomain.CurrentDomain.BaseDirectory;
@@ -41,6 +41,62 @@ partial class Shelf : Form {
     readonly Button output=ActionButton("Output folder");
     readonly Button input=ActionButton("Input folder");
     readonly Button refresh=ActionButton("Refresh");
+    readonly Button updates=ActionButton("Check for updates");
+    bool updating;
+    bool UpdateIdle(){
+        if(busy||jobs.Count>0||openingFolder||suggesting){
+            MessageBox.Show(this,"Wait for the current tasks to finish before installing the update.",Brand);
+            return false;
+        }
+        if(host!=null){
+            MessageBox.Show(this,"Stop phone sharing before installing the update.",Brand);
+            return false;
+        }
+        return true;
+    }
+    async void CheckUpdates(){
+        if(updating)return;
+        var node=Path.Combine(root,@"runtime\node-v24.24.0-win-x64\node.exe");
+        var helper=Path.Combine(root,"lib","update.mjs");
+        if(!File.Exists(node)||!File.Exists(helper)){
+            MessageBox.Show(this,"Install the full Windows ZIP and run 01_Setup.cmd first.",Brand);return;
+        }
+        updating=true;updates.Enabled=false;updates.Text="Checking...";
+        try{
+            bool outer=!String.Equals(Path.GetFullPath(root).TrimEnd('\\'),Path.GetFullPath(home).TrimEnd('\\'),StringComparison.OrdinalIgnoreCase);
+            var start=new ProcessStartInfo(node,"--use-system-ca lib/update.mjs "+(outer?"outer":"local")){
+                WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,
+                RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,
+                StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
+            using(var child=Process.Start(start))
+            using(var commands=child.StandardInput){
+                var errors=child.StandardError.ReadToEndAsync();
+                var version=await child.StandardOutput.ReadLineAsync();
+                if(IsDisposed)return;
+                if(String.IsNullOrEmpty(version))throw new IOException((await errors).Trim());
+                if(version=="current"){
+                    MessageBox.Show(this,"You have the latest version of Raphael Sensei.",Brand);return;
+                }
+                if(!UpdateIdle())return;
+                if(MessageBox.Show(this,"Version "+version+" is available on GitHub.\n\nDownload and restart now? Your models, manga, translations and settings will stay in place.",
+                    "Update Raphael Sensei",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+                updates.Text="Downloading...";
+                commands.WriteLine("download");
+                var reply=await child.StandardOutput.ReadLineAsync();
+                if(IsDisposed)return;
+                if(reply!="ready")throw new IOException((await errors).Trim());
+                if(!UpdateIdle())return;
+                commands.WriteLine("install");
+                commands.Close();
+                Close();
+            }
+        }catch(Exception e){
+            if(!IsDisposed)MessageBox.Show(this,"Update stopped. "+e.Message,Brand,MessageBoxButtons.OK,MessageBoxIcon.Warning);
+        }finally{
+            updating=false;
+            if(!IsDisposed){updates.Text="Check for updates";updates.Enabled=true;}
+        }
+    }
     bool busy;
     class Series {
         public string Folder,Title,Cover;
@@ -126,6 +182,7 @@ partial class Shelf : Form {
         titles.SelectedIndexChanged+=(s,e)=>Safe(Reload);
         chapters.SelectedIndexChanged+=(s,e)=>read.Enabled=Choice!=null;
         editNames.Click+=(s,e)=>Safe(EditNames);
+        updates.Click+=(s,e)=>CheckUpdates();
         create.Click+=(s,e)=>Safe(NewSeries);
         add.Click+=(s,e)=>Safe(Pick);
         run.Click+=(s,e)=>Safe(()=>Translate(new string[0]));
@@ -956,6 +1013,8 @@ partial class Shelf : Form {
         bool first;
         using(var locker=new System.Threading.Mutex(true,@"Local\RaphaelSenseiDesktop",out first)){
             if(!first){MessageBox.Show(Brand+" is already open.");return;}
+            if(args.Length==1&&args[0]=="--updated")MessageBox.Show("Raphael Sensei has been updated.",Brand);
+            if(args.Length==2&&args[0]=="--update-failed")MessageBox.Show("Update failed. "+args[1],Brand);
             Safe(RefreshHardware);
             Safe(()=>Application.Run(new Shelf()));
         }
