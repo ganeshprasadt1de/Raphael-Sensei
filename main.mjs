@@ -7,7 +7,7 @@ import {duration} from './lib/duration.mjs'
 import {inferTerms,useTerms} from './lib/terms.mjs'
 import {Magi} from './lib/magi.mjs'
 import {hasMagi,installMagi,prepareCrop} from './lib/install-magi.mjs'
-import {shortAddresses,voiceExamples,recoverTurns,linkPortraits,resolveSpeakers,characterHistory,localizeAddress,panelOrder,trackPage,connectCast,storedAnchors,applyCast} from './lib/characters.mjs'
+import {shortAddresses,voiceExamples,recoverTurns,linkBatch,resolveSpeakers,characterHistory,localizeAddress,panelOrder,trackPage,connectCast,storedAnchors,applyCast} from './lib/characters.mjs'
 import {streamBudget,draftStream} from './lib/draft-stream.mjs'
 import {localCUDA,reviewerFile} from './lib/accelerator.mjs'
 import {guardReviewOrder} from './lib/continuity.mjs'
@@ -149,9 +149,10 @@ function warmFast(){
 }
 const recent=[]
 let savedCount=0,jobTotal=0;
-async function prepare(files,deferStory=false) {
+async function prepare(files,deferStory=false,onSource,onText) {
   const id=idFor(files),label=pageLabel(files);
   console.log('Reading',path.basename(files[0]),files.length>1?' + '+(files.length-1)+' part(s)':'');
+  onSource?.({id,files})
   const times={},start=performance.now(),page=await makePage(files);
   times.image=seconds(start);let t=performance.now();
   const edit=story.edits.get(id),version=readingVersion(edit),grouping=edit?.groupingVersion??(edit?1:2);
@@ -167,10 +168,14 @@ async function prepare(files,deferStory=false) {
     times.ocrCache=seconds(t);
   }else{
     warmFast()
+    // Short Fast jobs have no dedicated draft worker. Start the same
+    // translator on an OCR miss while the detector initializes.
+    if(vision.prefetchOCR&&tx instanceof Translator&&!tx.loading)tx.open().catch(()=>{})
     det=await vision.detect(page);times.detect=seconds(t);t=performance.now();
     if(opts.instant)det.blocks=det.blocks.filter(b=>!b.extra||b.h>=3*b.w&&b.h>=page.height*.12)
     det.blocks=joinFragments(det.blocks,page).flatMap(b=>version===2&&grouping===2?splitBalloons(b,det,columnSplit):columnSplit(b,det,true));
     if(version===2&&grouping===2)det.blocks=verticalEffects(det.blocks,page,det);
+    if(det.blocks.some(b=>!b.extra))onText?.()
     await vision.ocr(page,det.blocks);await margins(page,det.blocks,vision);
     if(version===2){await reread(page,det,vision);if(grouping===2)await recoverText(page,det,vision);}
     times.ocr=seconds(t);
@@ -317,9 +322,7 @@ async function finish(current,next,bench=false){
     current.chapter=path.dirname(files[0])
     current.cast=trackPage(current,{...story.names,...story.glossary},search?.match?.names)
     connectCast([current],recent.flatMap(p=>p.cast))
-    linkPortraits(current,recent)
-    recent.push({cast:current.cast,det:{blocks},id,chapter:current.chapter})
-    if(recent.length>4)recent.shift()
+    linkBatch([current],recent)
     scene={cast:[],links:[],summary:'',tracking:'visual'}
     times.track=seconds(t);t=performance.now()
   }
@@ -452,7 +455,7 @@ async function batch(queue){
 async function processChapter(queue){
   if(arg['new-only']&&arg.watch)queue=unprocessed(queue);
   if(!queue.length){console.log('Place PNG, JPEG or WebP pages in '+input);return;}
-  if(!overlay)confirmedSpelling.clear()
+  if(!overlay){confirmedSpelling.clear();recent.length=0}
   coverQueue=queue.every(files=>path.dirname(files[0])===path.dirname(queue[0][0]))?queue:null
   queueSingleChapter=!!coverQueue
   story.refresh();
@@ -471,7 +474,7 @@ async function processChapter(queue){
       const group=[],items=[]
       const trackers=[]
       const phaseStart=performance.now()
-      let kept=0,stream,painter=Promise.resolve()
+      let kept=0,stream,keepRepair=false,painter=Promise.resolve()
       const dir=fs.mkdtempSync(path.join(story.where,'.draft-')),job=path.join(dir,'batch.json');
       try{
         const free=probe(opts)?.free||0;
@@ -480,7 +483,7 @@ async function processChapter(queue){
         const parallel={...opts,threads:opts.shared,repairThreads:Math.min(opts.repairThreads,opts.threadBudget-opts.shared)}
         const budget=streamBudget(parallel,free)
         const script=here('lib','draft.mjs')
-        if(budget&&queue.length-cursor>=3&&(!vision.sessions.decoder_model||vision.opts.ocrThreads<=budget)){
+        if(budget&&(!vision.sessions.decoder_model||vision.opts.ocrThreads<=budget)){
           // Overlap one ordered draft stream with OCR. The two large models
           // never share VRAM. Divide the current CPU budget across workers.
           // Reserve the running OCR pool before assigning new tracking workers.
@@ -514,13 +517,25 @@ async function processChapter(queue){
         const seen=new Set()
         let disk=0
         try{const stat=fs.statfsSync(dir);disk=Math.max(0,stat.bavail*stat.bsize-1024**3)}catch{}
-        while((pending||cursor<queue.length)&&group.length<groupLimit){
-          if(group.length&&(os.freemem()<2*1024**3||kept>=maskBudget&&disk<4*1024**2))break
-          const p=pending||await prepare(queue[cursor++]);pending=undefined
+        // Tracking needs the source pixels, not OCR output. Give it the
+        // source when reading starts, including for single page requests.
+        const track=p=>{
           if(trackers.length&&!seen.has(p.id)){
             trackers[seen.size%trackers.length].push({id:p.id,files:p.files})
             seen.add(p.id)
           }
+        }
+        let warming=false
+        const warm=()=>{
+          if(stream&&!warming){
+            warming=true
+            stream.push({warm:true})
+          }
+        }
+        while((pending||cursor<queue.length)&&group.length<groupLimit){
+          if(group.length&&(os.freemem()<2*1024**3||kept>=maskBudget&&disk<4*1024**2))break
+          if(pending)track(pending)
+          const p=pending||await prepare(queue[cursor++],false,track,warm);pending=undefined
           const mask=p.det.seg
           if(kept+mask.byteLength>maskBudget){
             p.maskFile=path.join(dir,group.length+'.mask')
@@ -537,10 +552,11 @@ async function processChapter(queue){
           if(cursor<queue.length)pending=await prepare(queue[cursor++])
           enqueue(group.at(-1),pending)
         }
-        // Release OCR before waiting for the draft, tracking or review.
-        // On demand effect OCR can reopen the smaller recognition sessions.
+        // Only retain OCR across browser requests with room for review.
+        // The overlay worker exits on idle or a configuration change.
         const start=performance.now()
-        await vision.close()
+        const retain=overlay&&budget&&stream&&os.freemem()>=(opts.trackingMinRamGiB??10)*1024**3
+        if(!retain)await vision.close()
         let streamed=false,anchors,tracked=false
         if(stream){
           try{
@@ -579,13 +595,15 @@ async function processChapter(queue){
         connectCast(group,anchors||[])
         const hints=inferTerms(group,{...story.names,...story.glossary})
         for(const p of group){p.hints=hints;p.chapter=path.dirname(p.files[0])}
-        group.forEach((p,i)=>linkPortraits(p,group.slice(Math.max(0,i-4),i)))
+        linkBatch(group,opts.history?recent:[])
         const voices=voiceExamples(group)
         for(const p of group)p.voices=voices
         group[0].times.track=seconds(tracking)
         const overlap=opts.threadBudget>=6&&canOverlap(parallel,free);
         vision.opts={...vision.opts,repairThreads:overlap?parallel.repairThreads:opts.repairThreads};
         vision.parallelPaint=overlap;
+        keepRepair=!!(retain&&overlap)
+        if(!keepRepair&&vision.process){await vision.process.close();vision.process=null}
         // Bound runaway generations using the largest page in this group.
         vision.reviewLimit=Math.min(1550,Math.max(512,...group.map(p=>220+72*p.det.blocks.filter(b=>!b.extra).length)))
         const schedule=async p=>{
@@ -620,11 +638,10 @@ async function processChapter(queue){
           await finish(p,opts.nextPage?(group[i+1]||pending):undefined);
           p.page=null;p.det.seg=null;p.paint=null;
         }
-      }finally{await stream?.stop();await Promise.all(trackers.map(t=>t.stop()));await painter;await vision.process?.close();vision.process=null;await session?.close();session=null;fs.rmSync(dir,{recursive:true,force:true})}
+      }finally{await stream?.stop();await Promise.all(trackers.map(t=>t.stop()));await painter;if(!keepRepair){await vision.process?.close();vision.process=null}await session?.close();session=null;fs.rmSync(dir,{recursive:true,force:true})}
     }
     return;
   }
-  if(!overlay)recent.length=0
   portraitCache??=opts.trackCharacters&&!arg['no-cast']&&hasMagi(modelDir)?new Magi(modelDir,opts):null
   if(vision.prefetchOCR&&queue.length>1){
     // Start model loading on the first miss. Cached chapters may need neither model.

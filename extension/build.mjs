@@ -17,7 +17,7 @@ for(const browser of ['chrome','firefox']){
  const dir=path.resolve(here,process.argv[2]||'dist',browser)
  fs.mkdirSync(dir,{recursive:true})
  const firefox=browser==='firefox'
- const manifest={manifest_version:3,name:'Raphael Sensei',version:'1.0.3',icons,description:'Read manga in English using your paired Raphael Sensei computer.',
+ const manifest={manifest_version:3,name:'Raphael Sensei',version:'1.0.4',icons,description:'Read manga in English using your paired Raphael Sensei computer.',
  ...!firefox&&{host_permissions:['http://127.0.0.1/*'],key:'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxeOL1P0UIq+Z7Msoq0lo+Fd81P71LNfKjLifsqXo4EKUvwcWp5l6Tv45L4iQu4S6OBiWBIHhJLbG7kTEHYbRBhsnCNiK9CnhLFWK+q5EjEajl4wvKX/VJ7jZhKBCF7QXsFEpK17ntJB+Mrb2V2Ns4GNcaSzDVFJH7qwQv029gxDgIzHkqyAw2x0M9w7aAuZj5BSceYnIKQavNWeWGorQw6ZNmBzwi29Rc2PtNJKWu+nk0ASfPLahhIk7NwnCxxKRIpAsSDvetayUzC026GhVRYVznxD0K9wKnIIDCP4UdH1zagwFY6e3CdJXdHCBfehL2JZw7PWsI6TbltguGSiNewIDAQAB'},
  action:{default_icon:icons,default_popup:'popup.html',default_title:'Raphael Sensei'},
  permissions:['activeTab','scripting','storage'],

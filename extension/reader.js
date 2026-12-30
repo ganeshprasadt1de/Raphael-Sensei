@@ -140,6 +140,7 @@
    frame=0
    for(const [node,item] of items){
      if(!node.isConnected||item.src!==key(node)){remove(node,item);scan();continue}
+     if(item.near&&!item.lookedAhead&&options&&options.mode!=='instant'&&node.localName==='img')preload(node,item)
      if(item.badge||item.state==='working'||item.near&&!item.state)progress(node,item)
      if(item.host&&(item.near||item.last==null||item.showOriginal!==original)){
        position(node,item)
@@ -189,8 +190,45 @@
      throw e
    }
  }
+ // Let the browser load only nearby pages of the same dimensions.
+ // Quality can then share model startup across the queued pictures.
+ function preload(node,item){
+   const first=node.getBoundingClientRect()
+   if(first.top>=innerHeight||first.bottom<=0)return
+   item.lookedAhead=true
+   const limit=options.mode==='quality'?3:1
+   let count=0
+   for(const next of document.images){
+     if(next===node||!next.src||next.closest('nav,aside,header,footer,[role="banner"],[role="advertisement"],[hidden]'))continue
+     const r=next.getBoundingClientRect()
+     if(r.right<=0||r.left>=innerWidth||r.top<first.bottom-1||r.top>innerHeight*5.5||Math.abs(r.width-first.width)>2||r.height<165)continue
+     if(++count>limit)break
+     if(next.loading==='lazy'&&!next.complete){
+       const loading=next.getAttribute('loading')
+       next.loading='eager'
+       next.setAttribute('loading',loading)
+     }
+   }
+ }
+ // Only speculate past the viewport when the visible reader image has
+ // loaded and entered the queue. Lazy downloads can finish out of order.
+ function aheadOfVisiblePage(node){
+   if(node.localName!=='img'||options.mode==='instant')return false
+   const target=node.getBoundingClientRect()
+   if(target.top<innerHeight)return false
+   for(const image of document.images){
+     if(image===node||!image.src||items.get(image)?.state)continue
+     const r=image.getBoundingClientRect()
+     if(r.bottom<=0||r.top>=innerHeight||r.height<165||Math.abs(r.left-target.left)>2||Math.abs(r.width-target.width)>2)continue
+     if(image.complete){
+       if(candidate(image))return true
+     }else if(!image.closest('nav,aside,header,footer,[role="banner"],[role="advertisement"],[hidden]')&&getComputedStyle(image).visibility==='visible')return true
+   }
+   return false
+ }
+ let capturing=false
  async function pump(){
-   if(!options)return
+   if(!options||capturing)return
    const capacity=options.mode==='quality'?4:1
    if(running>capacity)return
    const next=[...items].filter(([node,v])=>{
@@ -204,6 +242,7 @@
      return score(a)-score(b)
    })[0]
    if(!next)return
+   if(aheadOfVisiblePage(next[0]))return
    const [node,item]=next,turn=epoch,t=performance.now()
    const revision=item.revision
    function valid(){
@@ -213,9 +252,12 @@
    }
    running++;item.state='working';progress(node,item)
    try{
-     const payload=await page(node)
+     capturing=true
+     let payload
+     try{payload=await page(node)}finally{capturing=false}
      if(!valid())return
-     const request=api.runtime.sendMessage({kind:'page',options,chapter,...payload})
+     const position=options.mode==='quality'?Math.round(node.getBoundingClientRect().top+window.scrollY):undefined
+     const request=api.runtime.sendMessage({kind:'page',options,chapter,position,...payload})
      void pump()
      const reply=await request
      if(!valid())return
@@ -238,6 +280,7 @@
      host.style.cssText="position:absolute;display:none"
      align()
      item.done=true;item.message=(reply.cached?'Cached':'Translated')+' in '+Math.round(performance.now()-t)+' ms'
+     if(reply.queued>=1000)item.message+=' ('+(reply.queued/1000).toFixed(1)+' s queued)'
    }catch(e){if(valid()){item.state='error';item.message=e.message}}
    finally{running--;update();void pump()}
  }

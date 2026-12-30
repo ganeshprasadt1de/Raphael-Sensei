@@ -94,7 +94,25 @@ async function chapterKey(msg,sender){
  await selectChapter(tab,scope)
  return scope
 }
+// A smaller image can finish fetching first. Admit Quality requests in
+// reader order so the next page cannot become the previous page's context.
+// Only serialize admission. Server inference and page downloads can overlap.
+const admissions=new Map()
 async function translate(msg,sender){
+ if(msg.options.mode!=='quality')return submit(msg,sender)
+ const tab=sender.tab.id
+ const prior=admissions.get(tab)
+ let release
+ const ticket=new Promise(resolve=>{release=resolve})
+ admissions.set(tab,ticket)
+ const admitted=()=>{
+   if(admissions.get(tab)===ticket)admissions.delete(tab)
+   release()
+ }
+ try{return await submit(msg,sender,prior,admitted)}
+ finally{await prior;admitted()}
+}
+async function submit(msg,sender,prior,admitted){
  const tab=sender.tab.id
  const scope=await chapterKey(msg,sender)
  const {config}=await api.storage.session.get('config')
@@ -102,6 +120,10 @@ async function translate(msg,sender){
  const {mode,series,lettering,limits}=msg.options
  const effects=mode==='instant'?'off':msg.options.effects
  const q=new URLSearchParams({mode,series,lettering,effects,chapter:scope,...limits})
+ if(admitted){
+   q.set('ticket','1')
+   if(Number.isSafeInteger(msg.position))q.set('position',msg.position)
+ }
  let blob
  if(msg.src){
    const url=new URL(msg.src)
@@ -120,7 +142,10 @@ async function translate(msg,sender){
  const token=JSON.stringify(key)
  const cached=await result((await store()).get(key))
  if(cached)return {image:cached.image,cached:true}
- if(!pending.has(token)){
+ if(prior)await prior
+ if(chapters.get(tab)!==scope)throw Error('Chapter changed.')
+ if(pending.has(token))admitted?.()
+ else{
    pending.set(token,(async()=>{
      let r
      try{r=await request(config.link,'?'+q,blob)}
@@ -133,6 +158,7 @@ async function translate(msg,sender){
        config.link=current.link
        r=await request(config.link,'?'+q,blob)
      }
+     admitted?.()
      try{
        while(r.status===202)r=await request(config.link,'?id='+(await r.json()).id)
      }catch(e){
@@ -142,7 +168,7 @@ async function translate(msg,sender){
      if(r.headers.get('content-type')==='application/json')return r.json()
      const image=await encode(await r.blob())
      await remember(key,image)
-     return {image,ms:Number(r.headers.get('X-Translation-Ms'))}
+     return {image,ms:Number(r.headers.get('X-Translation-Ms')),queued:Number(r.headers.get('X-Queue-Ms'))}
    })().finally(()=>pending.delete(token)))
  }
  return pending.get(token)
