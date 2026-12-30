@@ -28,7 +28,7 @@
  function release(item){
    item.host?.remove()
    item.badge?.remove()
-   item.host=item.canvas=item.badge=null
+   item.host=item.picture=item.badge=item.last=null
  }
  function progress(node,item){
    const r=node.getBoundingClientRect()
@@ -107,50 +107,44 @@
  function position(node,item){
    const el=item.host
    if(!el)return
-   const rect=node.getBoundingClientRect()
-   const visible=!original&&rect.bottom>0&&rect.top<innerHeight&&candidate(node)
-   el.hidden=!visible
-   if(!visible)return
+   // Keep the two layers in the same scrolling and clipping hierarchy.
+   // Fixed viewport coordinates lag behind compositor scrolling by a frame.
+   const parent=node.parentElement
+   if(!parent)return
+   if(el.parentElement!==parent)parent.append(el)
    const s=getComputedStyle(node)
    const pad=k=>parseFloat(s['padding'+k])+parseFloat(s['border'+k+'Width'])
    const x=pad('Left'),y=pad('Top')
-   const style='position:fixed!important;pointer-events:none!important;z-index:2147483600!important;display:block!important;overflow:hidden!important;margin:0!important;padding:0!important;border:none!important;left:0!important;top:0!important;transform:translate('+(rect.left+x)+'px,'+(rect.top+y)+'px)!important;width:'+(rect.width-x-pad('Right'))+'px!important;height:'+(rect.height-y-pad('Bottom'))+'px!important;border-radius:'+s.borderRadius+'!important'
-   if(el.style.cssText!==item.style||style!==item.last){
-     el.style.cssText=style;item.style=el.style.cssText;item.last=style
+   const bordered=s.boxSizing==='border-box'
+   const w=parseFloat(s.width)-(bordered?x+pad('Right'):0)
+   const h=parseFloat(s.height)-(bordered?y+pad('Bottom'):0)
+   const visible=!original&&w>0&&h>0&&s.display!=='none'&&s.visibility==='visible'&&s.opacity!=='0'&&node.getClientRects().length>0
+   if(el.hidden===visible)el.hidden=!visible
+   if(!visible){
+     if(el.style.display!=='none')el.style.setProperty('display','none','important')
+     item.last=null
+     return
    }
-   // A scrolling reader can crop its pages inside a smaller viewport.
-   let l=0,r=0,t=0,b=0
-   for(let p=node.parentElement;p&&p!==document.body;p=p.parentElement){
-     const a=getComputedStyle(p)
-     if(a.display==='none'||a.opacity==='0'){el.hidden=true;return}
-     if(a.overflowX==='visible'&&a.overflowY==='visible')continue
-     const box=p.getBoundingClientRect()
-     if(a.overflowX!=='visible'){
-       l=Math.max(l,box.left+p.clientLeft-rect.left-x)
-       r=Math.max(r,rect.right-pad('Right')-box.left-p.clientLeft-p.clientWidth)
-     }
-     if(a.overflowY!=='visible'){
-       t=Math.max(t,box.top+p.clientTop-rect.top-y)
-       b=Math.max(b,rect.bottom-pad('Bottom')-box.top-p.clientTop-p.clientHeight)
-     }
+   const fixed=s.position==='fixed'
+   const left=fixed?node.getBoundingClientRect().left:node.offsetLeft
+   const top=fixed?node.getBoundingClientRect().top:node.offsetTop
+   const style='all:initial!important;position:'+(fixed?'fixed':'absolute')+'!important;pointer-events:none!important;z-index:'+(s.zIndex==='auto'?1:s.zIndex)+'!important;display:block!important;overflow:hidden!important;left:'+(left+x)+'px!important;top:'+(top+y)+'px!important;transform:'+s.transform+'!important;transform-origin:'+s.transformOrigin+'!important;width:'+w+'px!important;height:'+h+'px!important;border-radius:'+s.borderRadius+'!important'
+   if(style!==item.last){
+     el.style.cssText=style
+     item.last=style
    }
-   const clip='inset('+[t,r,b,l].join('px ')+'px)'
-   if(clip!==item.clip||el.style.clipPath===''){
-     el.style.clipPath=clip;item.clip=clip;item.style=el.style.cssText
-   }
-   item.canvas.style.objectFit=s.objectFit
-   item.canvas.style.objectPosition=s.objectPosition
-   if(s.opacity==='0'||s.visibility==='hidden')el.hidden=true
-   if(el.hidden)el.style.setProperty('display','none','important')
+   item.picture.style.objectFit=s.objectFit
+   item.picture.style.objectPosition=s.objectPosition
  }
  function align(){
    frame=0
    for(const [node,item] of items){
      if(!node.isConnected||item.src!==key(node)){remove(node,item);scan();continue}
      if(item.badge||item.state==='working'||item.near&&!item.state)progress(node,item)
-     position(node,item)
-     if(item.host?.hidden)item.host.style.setProperty('display','none','important')
-     else if(item.host?.style.display==='none')item.host.style.setProperty('display','block','important')
+     if(item.host&&(item.near||item.last==null||item.showOriginal!==original)){
+       position(node,item)
+       item.showOriginal=original
+     }
    }
  }
  function update(){if(options&&!frame)frame=requestAnimationFrame(align)}
@@ -236,14 +230,12 @@
      const host=document.createElement('div')
      host.dataset.raphaelOverlay=''
      host.setAttribute('aria-hidden','true')
-     const c=document.createElement('canvas')
-     c.width=pic.width;c.height=pic.height
-     c.style.cssText='display:block;width:100%;height:100%'
-     c.getContext('2d').drawImage(pic,0,0)
-     host.attachShadow({mode:'closed'}).append(c)
-     if(!item.near){item.state='';item.done=true;return}
-     item.host=host;item.canvas=c;item.state='ready'
-     document.documentElement.append(host)
+     // Keep the decoded image tied to this page until its source changes.
+     // Browsers can evict decoded image pixels under memory pressure.
+     pic.style.cssText='display:block;width:100%;height:100%'
+     host.attachShadow({mode:'closed'}).append(pic)
+     item.host=host;item.picture=pic;item.state='ready'
+     host.style.cssText="position:absolute;display:none"
      align()
      item.done=true;item.message=(reply.cached?'Cached':'Translated')+' in '+Math.round(performance.now()-t)+' ms'
    }catch(e){if(valid()){item.state='error';item.message=e.message}}
@@ -294,11 +286,11 @@
        if(!item)continue
        item.near=e.isIntersecting
        if(item.near)refresh(e.target,item)
-       else if(item.host){release(item);item.state='';item.message=''}
+       else if(item.host&&e.target.localName==='canvas'){release(item);item.state='';item.message=''}
      }
      update();void pump()
-   },{rootMargin:config.mode==='quality'?'0px 0px 450% 0px':
-     config.mode==='instant'?'0px 0px 260% 0px':'0px 0px 110% 0px'})
+   },{rootMargin:config.mode==='quality'?'100% 0px 450% 0px':
+     config.mode==='instant'?'100% 0px 260% 0px':'100% 0px 110% 0px'})
    mutation=new MutationObserver(scan)
    mutation.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['src','srcset','class','width','height','hidden']})
    window.addEventListener('scroll',scroll,true)
