@@ -5,7 +5,7 @@
  const items=new Map()
  let options,epoch=0,running=0,original=false,observer,mutation,frame,queued=false,grant=''
  const key=node=>node.currentSrc||node.src||node.width+'x'+node.height
- let heartbeat,route,chapter,scrollFrame
+ let heartbeat,route,chapter,scrollFrame,reconnecting=false,checkAt=0
  const currentRoute=()=>location.pathname+location.search+(/^#(?:\/|!?chapter)/i.test(location.hash)?location.hash:'')
  // Pixel writes do not fire mutation or load events. Sample only nearby canvases.
  const sample=document.createElement('canvas')
@@ -61,6 +61,13 @@
  function pulse(){
    if(!options||document.hidden)return
    if(currentRoute()!==route){changeChapter();return}
+   if(!reconnecting&&performance.now()>=checkAt&&[...items.values()].some(i=>i.near&&i.state==='offline')){
+     reconnecting=true
+     const turn=epoch
+     api.runtime.sendMessage({kind:'reconnect'}).then(r=>{
+       if(turn===epoch&&r?.connected)resume()
+     }).catch(()=>{}).finally(()=>{reconnecting=false;checkAt=performance.now()+1500})
+   }
    for(const [node,item] of items)if(item.near&&node.isConnected&&node.localName==='canvas')refresh(node,item)
    update();void pump()
  }
@@ -218,6 +225,7 @@
      void pump()
      const reply=await request
      if(!valid())return
+     if(reply.offline){item.state='offline';item.message='Waiting for Raphael Sensei…';return}
      if(reply.grant){grant=reply.grant;throw Error('Allow the image host in the extension.')}
      if(reply.empty){item.state='empty';item.message='No Japanese text translated.';return}
      if(reply.error)throw Error(reply.error)
@@ -299,7 +307,12 @@
    document.addEventListener('keydown',toggle)
    scan()
  }
+ function resume(){
+   for(const item of items.values())if(item.state==='offline'){item.state='';item.message=''}
+   void pump()
+ }
  api.runtime.onMessage.addListener((m,_,reply)=>{
+   if(m.action==='connected'&&options)resume()
    if(m.action==='start')start(m.options)
    if(m.action==='stop')stop()
    if(m.action==='original'){original=!original;update()}

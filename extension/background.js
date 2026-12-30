@@ -54,11 +54,30 @@ function endpoint(link){
    !/^\d+(\.\d+){3}$/.test(u.hostname))throw Error('Paste the complete Phone link from your computer.')
  return u
 }
+const localBase='http://127.0.0.1:47836'
+async function localConfig(){
+ try{
+   const response=await fetch(localBase+'/api/overlay/connect',{method:'POST',credentials:'omit',
+     redirect:'error',cache:'no-store',headers:{'X-Raphael-Reader':'1'},signal:AbortSignal.timeout(1800)})
+   if(!response.ok)throw Error()
+   const {key}=await response.json()
+   const link=localBase+'/#'+key
+   const info=await (await request(link,'/info')).json()
+   if(info.api!==1)throw Error()
+   const config={link,local:true,version:info.version,limits:info.limits}
+   if(!(await api.storage.local.get('autoLocal')).autoLocal)throw Error('Disconnected.')
+   await api.storage.session.set({config})
+   return info
+ }catch{throw Error('Open Raphael Sensei 1.0.1 or later on this computer.')}
+}
 async function request(link,suffix,body){
  const u=endpoint(link)
  const r=await fetch(u.origin+'/api/overlay'+suffix,{method:body?'POST':'GET',body,
-   headers:{Authorization:'Bearer '+u.hash.slice(1)},credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(24000)})
- if(!r.ok)throw Error((await r.json()).error||'Check Phone sharing.')
+   headers:{...u.origin===localBase&&{'X-Raphael-Reader':'1'},Authorization:'Bearer '+u.hash.slice(1)},credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(24000)})
+ if(!r.ok){
+   if(r.status===401&&u.origin===localBase)throw Object.assign(Error('Desktop session expired.'),{expired:true})
+   throw Error((await r.json()).error||'Check Phone sharing.')
+ }
  return r
 }
 async function encode(blob){
@@ -103,8 +122,23 @@ async function translate(msg,sender){
  if(cached)return {image:cached.image,cached:true}
  if(!pending.has(token)){
    pending.set(token,(async()=>{
-     let r=await request(config.link,'?'+q,blob)
-     while(r.status===202)r=await request(config.link,'?id='+(await r.json()).id)
+     let r
+     try{r=await request(config.link,'?'+q,blob)}
+     catch(e){
+       if(config.local&&e.name==='TypeError')return {offline:true}
+       if(!config.local||!e.expired)throw e
+       await localConfig()
+       const current=(await api.storage.session.get('config')).config
+       if(!current?.local)throw Error('Disconnected.')
+       config.link=current.link
+       r=await request(config.link,'?'+q,blob)
+     }
+     try{
+       while(r.status===202)r=await request(config.link,'?id='+(await r.json()).id)
+     }catch(e){
+       if(config.local&&(e.expired||e.name==='TypeError'))return {offline:true}
+       throw e
+     }
      if(r.headers.get('content-type')==='application/json')return r.json()
      const image=await encode(await r.blob())
      await remember(key,image)
@@ -115,8 +149,14 @@ async function translate(msg,sender){
 }
 async function handle(msg,sender){
  if(msg.kind==='chapter'&&sender.tab){await chapterKey(msg,sender);return {ok:true}}
+ if(msg.kind==='reconnect'&&sender.tab){
+   if(!(await api.storage.local.get('autoLocal')).autoLocal)return {connected:false}
+   await localConfig()
+   return {connected:true}
+ }
  if(msg.kind==='page'&&sender.tab)return translate(msg,sender)
  if(sender.url!==api.runtime.getURL('popup.html'))throw Error('Open the extension.')
+ if(msg.kind==='local')return localConfig()
  if(msg.kind==='connect'){
    const info=await (await request(msg.link,'/info')).json()
    if(info.api!==1)throw Error('Update the desktop app.')

@@ -41,6 +41,41 @@ function preferences(){
  return {lettering:$('font').value,effects:$('effects').checked?'on':'off',limits:limits(),mode:mode()}
 }
 function save(){return api.storage.local.set({prefs:preferences()})}
+const supportsLocal=!!api.runtime.getManifest().key
+function localView(enabled){
+ $('localRow').hidden=!supportsLocal
+ $('local').checked=enabled
+ $('remote').hidden=enabled
+}
+let reconnect
+async function detectLocal(){
+ clearTimeout(reconnect)
+ if(!$('local').checked)return
+ say('Looking for Raphael Sensei…')
+ try{
+   const info=await call({kind:'local'})
+   if(!$('local').checked)return
+   $('badge').textContent='Local'
+   for(const [k,v] of Object.entries(info.limits))if($(k))$(k).placeholder=v||'Auto'
+   view(false);say('Connected on this computer')
+   if(available)await tell('connected')
+ }catch(e){
+   if(!$('local').checked)return
+   say(e.message)
+   reconnect=setTimeout(detectLocal,2000)
+ }
+}
+$('local').onchange=act(async()=>{
+ const enabled=$('local').checked
+ clearTimeout(reconnect)
+ if(available&&$('start').getAttribute('aria-checked')==='true')show(await tell('stop'))
+ await api.storage.local.set({autoLocal:enabled})
+ await api.storage.session.remove('config')
+ $('link').value='';$('badge').textContent='Offline'
+ localView(enabled)
+ if(enabled)await detectLocal()
+ else say('Paste a Phone link to connect.')
+})
 async function start(){
  if(!available)throw Error('Open a manga website first.')
  if(!$('series').value.trim())throw Error('Enter the series name.')
@@ -72,6 +107,8 @@ $('start').onclick=act(async()=>{
 })
 $('original').onclick=act(async()=>show(await tell('original')))
 $('disconnect').onclick=act(async()=>{
+ await api.storage.local.set({autoLocal:false})
+ localView(false)
  await api.storage.session.remove('config')
  $('link').value='';$('badge').textContent='Offline'
  if(available)show(await tell('stop'))
@@ -85,14 +122,20 @@ for(const [k,v] of Object.entries(labels)){
  label.append(input);$('limits').append(label)
 }
 document.addEventListener('change',act(async e=>{
+ if(e.target.id==='local')return
  hint()
  await save()
  if(e.target.id!=='link'&&$('start').getAttribute('aria-checked')==='true')await start()
 }))
 act(async()=>{
  const {config}=await api.storage.session.get('config')
- let {prefs}=await api.storage.local.get('prefs')
- if(config){$('link').value=config.link;$('badge').textContent='Paired';for(const [k,v] of Object.entries(config.limits||{}))if($(k))$(k).placeholder=v||'Auto'}
+ let {prefs,autoLocal}=await api.storage.local.get(['prefs','autoLocal'])
+ const local=supportsLocal&&!!autoLocal
+ localView(local)
+ if(local){
+   view(true)
+   void detectLocal()
+ }else if(config&&!config.local){$('link').value=config.link;$('badge').textContent='Paired';for(const [k,v] of Object.entries(config.limits||{}))if($(k))$(k).placeholder=v||'Auto'}
  else view(true)
  ;[tab]=await api.tabs.query({currentWindow:true,active:true})
  try{
@@ -102,6 +145,7 @@ act(async()=>{
    prefs=r.options||prefs
    $('series').value=r.options?.series||r.title
    show(r)
+   if(local&&$('badge').textContent==='Local')await tell('connected')
    setInterval(()=>{if(!$('tools').hidden)tell('status').then(show,()=>{})},750)
  }catch{say('Open a manga website to translate pages.')}
  if(prefs){

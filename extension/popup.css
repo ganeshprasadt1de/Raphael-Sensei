@@ -8,3 +8,6 @@
 #original:disabled{display:none}
 #tools{padding-top:14px}
 @media(prefers-reduced-motion:reduce){#start span,#start span:before{transition:none}}
+
+#localRow[hidden],#remote[hidden]{display:none}
+#localRow{margin:0 0 12px}

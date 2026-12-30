@@ -16,9 +16,11 @@
 <button id="grant" hidden></button>
 </section>
 <section id="prefs" hidden>
+<label class="check" id="localRow" hidden><input type="checkbox" id="local">Auto connect on this computer</label>
+<div id="remote">
 <label>Phone link<input type="password" id="link" autocomplete="off" placeholder="http://192.168…"></label>
 <small>Open Phone on your laptop. Start sharing and paste the link here. Use trusted WiFi. HTTP is unencrypted.</small>
-<button id="connect" class="primary">Connect</button>
+<button id="connect" class="primary">Connect</button></div>
 <label>Lettering<select id="font"><option value="manga">Manga</option><option value="classic">Classic</option></select></label>
 <label class="check"><input type="checkbox" id="effects" checked>Translate sound effects in Fast and Quality</label>
 <details><summary>Laptop resources</summary><small>Blank fields use desktop settings. Changes apply to the next tab translation.</small><div id="limits"></div></details>

@@ -13,8 +13,8 @@ using System.Runtime.InteropServices;
 
 [assembly: System.Reflection.AssemblyTitle("Raphael Sensei")]
 [assembly: System.Reflection.AssemblyProduct("Raphael Sensei")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.0.0")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.0.1")]
+[assembly: System.Reflection.AssemblyVersion("1.0.1.0")]
 partial class Shelf : Form {
     const string Brand="Raphael Sensei";
     static readonly string home=AppDomain.CurrentDomain.BaseDirectory;
@@ -204,7 +204,8 @@ partial class Shelf : Form {
         FormClosing+=(s,e)=>{if(busy){e.Cancel=true;MessageBox.Show("Translation is running. Please wait until it finishes.");}};
         if(!File.Exists(Path.Combine(root,"desktop.mjs")))throw new IOException("Extract the Raphael Sensei Windows ZIP and run 01_Setup.cmd first.");
         Directory.CreateDirectory(books);
-        Shown+=(s,e)=>CheckCovers();
+        Shown+=(s,e)=>{StartBrowser();CheckCovers();};
+        FormClosed+=(s,e)=>{if(browserServer!=null)try{browserServer.StandardInput.Close();}catch{}};
         LoadBooks(null);
     }
     void AttachDeleteMenu(ListBox list,bool series){
@@ -1084,6 +1085,20 @@ partial class Shelf : Form {
     Process host;
     Form pairing;
     Action<string,bool> reportPhone;
+    Process browserServer;
+    void StartBrowser(){
+        try{
+            var node=Path.Combine(root,@"runtime\node-v24.24.0-win-x64\node.exe");
+            var launch=new ProcessStartInfo(node,"lib/phone.mjs --browser"){
+                WorkingDirectory=root,CreateNoWindow=true,UseShellExecute=false,RedirectStandardInput=true
+            };
+            browserServer=Process.Start(launch);
+            browserServer.Exited+=(s,e)=>{
+                if(IsHandleCreated&&!IsDisposed)try{BeginInvoke((Action)(()=>log.AppendText("Browser connection unavailable. Check local port 47836."+Environment.NewLine)));}catch(InvalidOperationException){}
+            };
+            browserServer.EnableRaisingEvents=true;
+        }catch(Exception e){log.AppendText(e.Message+Environment.NewLine);}
+    }
     void StopPhone(){
         var keep=jobs.Where(j=>j.Owner==null).ToArray();
         jobs.Clear();foreach(var job in keep)jobs.Enqueue(job);

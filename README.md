@@ -7,7 +7,9 @@ Raphael Sensei translates Japanese manga into English on Windows. It keeps a sep
 Download the Chrome or Firefox ZIP from [GitHub Releases](https://github.com/ganeshprasadt1de/Raphael-Sensei/releases/latest). Extract it into a separate folder for that browser. The desktop updater handles the Windows app. Update the extension separately.
 
 1. In Chrome, open `chrome://extensions`, enable **Developer mode** and choose **Load unpacked**. Select the extracted Chrome folder. In desktop Firefox, open `about:debugging#/runtime/this-firefox`. Choose **Load Temporary Add-on** and select `manifest.json` from the extracted Firefox folder. Firefox removes temporary extensions on restart.
-2. Open **Phone** in Raphael Sensei. Start sharing and copy the full link. Use a trusted network. HTTP is unencrypted. Anyone with the link can read the library and upload files.
+2. On the same computer, open Raphael Sensei 1.0.1 or later. In Chrome or Brave, enable **Settings** then **Auto connect on this computer**. Skip to step 4. The app listens only on 127.0.0.1 port 47836 for local browser translation.
+
+   For another device, open **Phone** in Raphael Sensei. Start sharing and copy the full link. Use a trusted network. HTTP is unencrypted. Anyone with the link can read the library and upload files.
 3. In the extension, open **Settings**, paste the link and choose **Connect**. Allow the laptop address. Pair again after a browser restart or a new sharing session.
 4. Open a manga page. Check the series name in **Reader** and turn on **Translate tab**. If the site stores images on another host, approve that host in the popup. Use **Alt+R** to compare the original. Turn off the switch to remove the overlay.
 
