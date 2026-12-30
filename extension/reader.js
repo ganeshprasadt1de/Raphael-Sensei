@@ -254,7 +254,7 @@
    try{
      capturing=true
      let payload
-     try{payload=await page(node)}finally{capturing=false}
+     try{payload=await page(node)}finally{if(turn===epoch)capturing=false}
      if(!valid())return
      const position=options.mode!=='fast'?Math.round(node.getBoundingClientRect().top+window.scrollY):undefined
      const request=api.runtime.sendMessage({kind:'page',options,chapter,position,...payload})
@@ -282,10 +282,10 @@
      item.done=true;item.message=(reply.cached?'Cached':'Translated')+' in '+Math.round(performance.now()-t)+' ms'
      if(reply.queued>=1000)item.message+=' ('+(reply.queued/1000).toFixed(1)+' s queued)'
    }catch(e){if(valid()){item.state='error';item.message=e.message}}
-   finally{running--;update();void pump()}
+   finally{if(turn===epoch){running--;update();void pump()}}
  }
  function stop(){
-   options=null;epoch++;original=false;grant=''
+   options=null;epoch++;running=0;capturing=false;original=false;grant=''
    clearInterval(heartbeat)
    cancelAnimationFrame(scrollFrame);scrollFrame=0
    mutation?.disconnect();observer?.disconnect()
@@ -349,7 +349,7 @@
  api.runtime.onMessage.addListener((m,_,reply)=>{
    if(m.action==='connected'&&options)resume()
    if(m.action==='start')start(m.options)
-   if(m.action==='stop')stop()
+   if(m.action==='stop'){stop();api.runtime.sendMessage({kind:'stop'}).catch(()=>{})}
    if(m.action==='original'){original=!original;update()}
    const title=seriesTitle()
    reply({enabled:!!options,original,status:visibleStatus(),grant,ready:[...items.values()].filter(i=>i.done).length,count:items.size,title,options})

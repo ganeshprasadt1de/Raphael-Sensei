@@ -9,15 +9,16 @@ import fs from 'node:fs'
 // Exercise the actual extension handler with the first download held back.
 for(const mode of ['quality','instant'])test(mode+' preserves reader order but admits the next page during inference',async()=>{
  const gate=Promise.withResolvers(),poll=Promise.withResolvers(),second=Promise.withResolvers()
- const posts=[]
+ const posts=[],readers=[],session={config:{link:'http://127.0.0.1:47836/#'+'a'.repeat(32)}}
  const api={tabs:{onRemoved:{addListener(){}}},runtime:{getManifest:()=>({version:'test'}),onMessage:{addListener(){}}},
-   storage:{session:{get:async()=>({config:{link:'http://127.0.0.1:47836/#'+'a'.repeat(32)}})}},
+   storage:{session:{get:async key=>({[key]:session[key]}),set:async value=>Object.assign(session,value)}},
    permissions:{contains:async()=>true}}
  const src=fs.readFileSync(new URL('../extension/background.js',import.meta.url),'utf8')
  const env=vm.createContext({chrome:api,URL,URLSearchParams,TextEncoder,AbortSignal,crypto,IDBKeyRange:{bound(){}},indexedDB:{open:()=>({})},
    fetch:async(url,init)=>{
      url=String(url)
      if(init.method==='POST'){
+       readers.push(new URL(url).searchParams.get('reader'))
        posts.push(await init.body.text())
        return Response.json({id:posts.length},{status:202})
      }
@@ -37,6 +38,8 @@ for(const mode of ['quality','instant'])test(mode+' preserves reader order but a
  gate.resolve()
  await next
  assert.deepEqual(posts,['1','2'])
+ assert.match(session['reader:3'],/^[a-f0-9]{32}$/)
+ assert.deepEqual(readers,[session['reader:3'],session['reader:3']])
  poll.resolve()
  await first
 })

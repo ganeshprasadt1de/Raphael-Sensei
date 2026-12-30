@@ -1,6 +1,16 @@
 'use strict'
 const api=globalThis.browser||chrome
-const pending=new Map()
+const sessions=new Map()
+function retire(tab){
+ const session=sessions.get(tab)
+ sessions.delete(tab)
+ admissions.delete(tab)
+ if(session)for(const cancel of session.tickets)cancel()
+}
+function currentSession(tab){
+ if(!sessions.has(tab))sessions.set(tab,{pending:new Map(),tickets:new Set()})
+ return sessions.get(tab)
+}
 const db=new Promise((resolve,reject)=>{
  const req=indexedDB.open('raphael-pages',2)
  req.onupgradeneeded=()=>{
@@ -31,6 +41,7 @@ async function selectChapter(tab,scope){
  }
 }
 api.tabs.onRemoved.addListener(tab=>{
+ retire(tab)
  void selectChapter(tab,null)
 })
 async function remember(key,image){
@@ -86,20 +97,53 @@ async function encode(blob){
  for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768))
  return 'data:image/png;base64,'+btoa(binary)
 }
-async function chapterKey(msg,sender){
+async function chapterKey(msg,sender,session=currentSession(sender.tab.id)){
  const tab=sender.tab.id
  const origin=new URL(sender.tab.url||sender.url).origin
  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(origin+'|'+(msg.chapter||'')))
  const scope=Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('')
+ if(sessions.get(tab)!==session)throw Error("Reader changed.")
  await selectChapter(tab,scope)
  return scope
 }
 // A smaller image can finish fetching first. Admit concurrent requests in
 // reader order so the next page cannot become the previous page's context.
 // Only serialize admission. Server inference and page downloads can overlap.
+// A tab id alone can collide across paired devices. Keep a random reader
+// id in session storage so it survives a background worker restart.
+const readers=new Map()
+function readerId(tab){
+ if(!readers.has(tab)){
+   const key='reader:'+tab
+   const pending=api.storage.session.get(key).then(async data=>{
+     if(data[key])return data[key]
+     const id=crypto.randomUUID().replaceAll('-','')
+     await api.storage.session.set({[key]:id})
+     return id
+   })
+   readers.set(tab,pending)
+ }
+ return readers.get(tab)
+}
+api.tabs.onRemoved.addListener(tab=>{
+ const pending=readers.get(tab)
+ readers.delete(tab)
+ Promise.resolve(pending).finally(()=>api.storage.session.remove('reader:'+tab))
+})
+let installation
+async function archiveKey(sender,series){
+ installation??=api.storage.local.get('contextId').then(async data=>{
+   if(data.contextId)return data.contextId
+   const contextId=crypto.randomUUID()
+   await api.storage.local.set({contextId})
+   return contextId
+ })
+ const key=[await installation,new URL(sender.tab.url||sender.url).origin,series.normalize('NFKC').trim().toLowerCase()]
+ const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(key)))
+ return Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('')
+}
 const admissions=new Map()
 async function translate(msg,sender){
- if(msg.options.mode==='fast')return submit(msg,sender)
  const tab=sender.tab.id
  const prior=admissions.get(tab)
  let release
@@ -114,12 +158,19 @@ async function translate(msg,sender){
 }
 async function submit(msg,sender,prior,admitted){
  const tab=sender.tab.id
- const scope=await chapterKey(msg,sender)
+ const session=currentSession(tab),{pending}=session
+ const active=()=>sessions.get(tab)===session
+ const scope=await chapterKey(msg,sender,session)
  const {config}=await api.storage.session.get('config')
  if(!config)throw Error('Pair again from the extension.')
  const {mode,series,lettering,limits}=msg.options
  const effects=mode==='instant'?'off':msg.options.effects
- const q=new URLSearchParams({mode,series,lettering,effects,chapter:scope,...limits})
+ const q=new URLSearchParams({mode,series,lettering,effects,chapter:scope,...limits,reader:await readerId(tab)})
+ if(msg.chapter&&!sender.tab.incognito){
+   q.set('archive',await archiveKey(sender,series))
+   const number=msg.chapter.match(/(?:^|\/)(?:chapter|ch)[/_.-]+(\d+(?:\.\d+)?)(?=\/|[?#]|$)/i)
+   if(number)q.set('ordinal',number[1])
+ }
  if(admitted){
    q.set('ticket','1')
    if(Number.isSafeInteger(msg.position))q.set('position',msg.position)
@@ -138,12 +189,15 @@ async function submit(msg,sender,prior,admitted){
  }
  if(blob.size>16777216)throw Error('Page exceeds 16 MiB.')
  const sum=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer())
- const key=[tab,scope,JSON.stringify(['jmdict-v3',api.runtime.getManifest().version,config.version,series,mode,lettering,effects,Array.from(new Uint8Array(sum))])]
+ const key=[tab,scope,JSON.stringify(['jmdict-v3-lettering2-reading5',api.runtime.getManifest().version,config.version,series,mode,lettering,effects,Array.from(new Uint8Array(sum))])]
  const token=JSON.stringify(key)
  const cached=await result((await store()).get(key))
- if(cached)return {image:cached.image,cached:true}
+ if(cached){
+   if(q.has('archive'))void request(config.link,'?touch='+q.get('archive'),new Blob([])).catch(()=>{})
+   return {image:cached.image,cached:true}
+ }
  if(prior)await prior
- if(chapters.get(tab)!==scope)throw Error('Chapter changed.')
+ if(!active()||chapters.get(tab)!==scope)throw Error('Chapter changed.')
  if(pending.has(token))admitted?.()
  else{
    pending.set(token,(async()=>{
@@ -160,21 +214,34 @@ async function submit(msg,sender,prior,admitted){
      }
      admitted?.()
      try{
-       while(r.status===202)r=await request(config.link,'?id='+(await r.json()).id)
+       if(r.status===202){
+         const {id}=await r.json()
+         const cancel=()=>void request(config.link,'?cancel='+encodeURIComponent(id),new Blob([])).catch(()=>{})
+         if(!active()){cancel();return {cancelled:true}}
+         session.tickets.add(cancel)
+         try{
+           while(r.status===202&&active())r=await request(config.link,'?id='+encodeURIComponent(id))
+         }finally{session.tickets.delete(cancel)}
+       }
+       if(!active())return {cancelled:true}
      }catch(e){
        if(config.local&&(e.expired||e.name==='TypeError'))return {offline:true}
        throw e
      }
      if(r.headers.get('content-type')==='application/json')return r.json()
      const image=await encode(await r.blob())
-     await remember(key,image)
+     if(active())await remember(key,image)
      return {image,ms:Number(r.headers.get('X-Translation-Ms')),queued:Number(r.headers.get('X-Queue-Ms'))}
    })().finally(()=>pending.delete(token)))
  }
  return pending.get(token)
 }
 async function handle(msg,sender){
- if(msg.kind==='chapter'&&sender.tab){await chapterKey(msg,sender);return {ok:true}}
+ if(sender.tab&&(msg.kind==='chapter'||msg.kind==='stop')){
+   retire(sender.tab.id)
+   if(msg.kind==='chapter')await chapterKey(msg,sender)
+   return {ok:true}
+ }
  if(msg.kind==='reconnect'&&sender.tab){
    if(!(await api.storage.local.get('autoLocal')).autoLocal)return {connected:false}
    await localConfig()

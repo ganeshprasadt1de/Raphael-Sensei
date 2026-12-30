@@ -1,3 +1,4 @@
+import {evidence,alignDialogue} from './lib/reader-context.mjs'
 import {matchHeading} from './lib/catalog.mjs'
 import {pageOCR} from './lib/headings.mjs'
 import {joinComplements} from './lib/lexicon.mjs'
@@ -153,19 +154,29 @@ function warmFast(){
 }
 const recent=[]
 let savedCount=0,jobTotal=0;
+// An overlay worker disconnects when its entire batch has been retired.
+// Let native calls finish, then unwind through the normal resource cleanup.
+function checkReader(){
+  if(overlay&&!process.connected)throw Error('Reader disconnected.')
+}
 async function prepare(files,deferStory=false,onSource,onText) {
   const id=idFor(files),label=pageLabel(files);
   console.log('Reading',path.basename(files[0]),files.length>1?' + '+(files.length-1)+' part(s)':'');
   onSource?.({id,files})
+  checkReader()
   const times={},start=performance.now(),page=await makePage(files);
   times.image=seconds(start);let t=performance.now();
   const edit=story.edits.get(id),version=readingVersion(edit),grouping=edit?.groupingVersion??(edit?1:2);
-  const store=!arg.benchmark&&cache(story.where,'ocr',[id,'offset-v2',grouping,story.edits.has(id),version,opts.vision,opts.gpuOCR,opts.threshold,opts.instant?'captions':opts.effects,opts.adapter],['comic-text-detector.onnx','encoder_model.onnx','decoder_model.onnx','vocab.txt'].map(f=>'models/'+f));
+  // Overlay books isolate translated dialogue by mode. The source reading
+  // is independent of that dialogue and keyed by pixels, assets and options.
+  const readingFolder=overlay&&!edit?library:story.where
+  const store=!arg.benchmark&&cache(readingFolder,'ocr',[id,'offset-v2',grouping,story.edits.has(id),version,opts.vision,opts.gpuOCR,opts.threshold,opts.instant?'captions':opts.effects,opts.adapter],['comic-text-detector.onnx','encoder_model.onnx','decoder_model.onnx','vocab.txt'].map(f=>'models/'+f));
   let det=store&&store.get();
   if(det?.columnBounds===true&&det.blocks.some(b=>b.staggered))det=null
   const cached=!!det
   let boundsChanged=false
   if(det){
+    if(det.blocks.some(b=>!b.extra))onText?.()
     const bytes=Buffer.from(det.seg,'base64');
     det.seg=new Float32Array(bytes.length);
     for(let i=0;i<bytes.length;i++)det.seg[i]=bytes[i]===2?1:bytes[i]===1?.3:0;
@@ -176,10 +187,12 @@ async function prepare(files,deferStory=false,onSource,onText) {
     // translator on an OCR miss while the detector initializes.
     if(vision.prefetchOCR&&tx instanceof Translator&&!tx.loading)tx.open().catch(()=>{})
     det=await vision.detect(page);times.detect=seconds(t);t=performance.now();
+    det.blocks=joinFragments(det.blocks,page)
     if(opts.instant)det.blocks=det.blocks.filter(b=>!b.extra||b.h>=3*b.w&&b.h>=page.height*.12)
-    det.blocks=joinFragments(det.blocks,page).flatMap(b=>version===2&&grouping===2?splitBalloons(b,det,columnSplit):columnSplit(b,det,true));
+    det.blocks=det.blocks.flatMap(b=>version===2&&grouping===2?splitBalloons(b,det,columnSplit):columnSplit(b,det,true));
     if(version===2&&grouping===2)det.blocks=verticalEffects(det.blocks,page,det);
     if(det.blocks.some(b=>!b.extra))onText?.()
+    checkReader()
     await pageOCR(page,det.blocks,vision);await margins(page,det.blocks,vision);
     if(version===2){await reread(page,det,vision);if(grouping===2)await recoverText(page,det,vision);}
     times.ocr=seconds(t);
@@ -202,6 +215,7 @@ async function prepare(files,deferStory=false,onSource,onText) {
   let refined=false
   if(!edit&&version===2&&det.consensus!==3){
     const stamp=performance.now()
+    checkReader()
     refined=await consensus(page,det.blocks,vision,det)
     if(refined)times.consensus=seconds(stamp)
   }
@@ -273,6 +287,7 @@ function applyReading(current){
   return current;
 }
 async function finish(current,next,bench=false){
+  checkReader()
   const {files,page,det,id,label,times}=current;
   const {blocks}=det;
   const history=opts.history?story.history(id,blocks):[];
@@ -318,6 +333,7 @@ async function finish(current,next,bench=false){
     const known=new Set(blocks.filter(b=>b.speaker).map(b=>b.index));
     // ReviewSession waits for the model's confirmed history reset.
     // A fixed delay here only stalls the next page.
+    checkReader()
     scene=await review(page,blocks,story,id,{...opts,gpuLayers:layers,session,portraitCount:current.cast?.length||0},blocks.some(b=>!b.extra&&/[ぁ-龯]/.test(b.jp))?coming:[]);
     scene.requestedLayers=layers;scene.reviewThreads=session.threads;scene.reviewDevice=session.layers?session.device:'CPU';scene.runtime=reviewerFile(opts);
     guardReviewOrder(blocks,known,story.glossary);
@@ -356,6 +372,7 @@ async function finish(current,next,bench=false){
     current.webTerms=catalogTerms(search.match,blocks,names,story.reviews.get(id),current.references,queueSingleChapter?confirmedSpelling:undefined)
   }
   normalizeSurnames(blocks,names,search?.match?.names,earlier);
+  if(opts.instant&&opts.history&&story.references?.length)alignDialogue(blocks,story.references,{...search?.match?.names,...names})
   effects(blocks,story.fx,opts);
   const cropStats={calls:0,reused:0,skipped:0}
   const effectOptions={...opts,visionEngine:vision,tracks:current.tracks,cropStats,
@@ -364,10 +381,12 @@ async function finish(current,next,bench=false){
     const start=performance.now();
     try{await inspectEffects(page,blocks,story,id,effectOptions,motion);}
     catch(e){console.warn('Effect analysis failed',e.message);}
+    checkReader()
     await captions(page,blocks,story,id,effectOptions);
     times.effects=seconds(start);t+=performance.now()-start;
   }
   for(const b of blocks)if(b.sound&&b.on&&!b.corrected){b.en=b.literal;b.speaker=''}
+  checkReader()
   const ready=current.paint&&await current.paint;
   const bg=useRepair(ready,blocks)||await clean(page,det,vision,bench?opts:{...opts,cacheDir:story.where,id});
   times.cleanup=seconds(t);t=performance.now();
@@ -384,6 +403,7 @@ async function finish(current,next,bench=false){
   const strokes=Array.isArray(fixes?.strokes)?fixes.strokes:[];
   if(opts.review&&opts.effects){
     const start=performance.now();
+    checkReader()
     await proofEffects(page,bg,blocks,story,id,effectOptions,strokes);
     scene.cropStats=cropStats;
     times.effects+=seconds(start);t+=performance.now()-start;
@@ -416,14 +436,14 @@ async function finish(current,next,bench=false){
     if(!overlay)writeJSON(target+'.json',{...proj,seconds:report,files:files.map(f=>path.basename(f))});
     if(opts.history){
       story.commit(id,blocks,label,scene,path.basename(path.dirname(files[0])),proj.catalog);
-      if(!owner)writeJSON(path.join(story.where,'context.json'),{...memory(story.pages),...characterHistory(story.pages)});
+      if(!owner&&!overlay)writeJSON(path.join(story.where,'context.json'),{...memory(story.pages),...characterHistory(story.pages)});
     }
     if(process.env.RAPHAEL_DESKTOP)console.log('Page '+(++savedCount)+' of '+jobTotal+' saved. '+needs+(needs===1?' item flagged for review.':' items flagged for review.'));
     else if(!overlay)console.log('Saved',target+'.png',opts.html?'and editable HTML':'');
   }
 
   console.log(' ',blocks.filter(b=>b.on).length,'lettered,',needs,'marked for review.',JSON.stringify(report));
-  if(overlay&&process.connected)process.send({name,png})
+  if(overlay&&process.connected)process.send({name,png,...opts.instant&&opts.history&&{evidence:evidence(id,blocks)}})
   return report;
 }
 function unprocessed(queue){
@@ -679,8 +699,29 @@ async function processChapter(queue){
 async function servePages(){
   const {on}=await import('node:events')
   if(!process.connected)return
-  for await(const [files] of on(process,'message',{close:['disconnect']})){
+  const requests=on(process,'message',{close:['disconnect']})
+  if(process.env.RAPHAEL_WAIT_READY)process.send({ready:true})
+  for await(const [files] of requests){
     try{
+      checkReader()
+      if(opts.instant){
+        const folder=path.dirname(path.dirname(files[0]))
+        const book=path.basename(folder)
+        if(path.dirname(folder)!==library||!/^web-[a-f0-9]{32}$/.test(book))throw Error('Invalid reader folder')
+        if(book!==opts.book){
+          // Reuse model weights only. Reset both linguistic and visual memory.
+          if(tx.loading)await tx.loading
+          await tx.seq?.clearHistory()
+          tx.previous=[]
+          tx.responses.clear()
+          recent.length=0
+          confirmedSpelling.clear()
+          opts.book=book
+          story=new Story(library,book,{save:opts.history,reader:true})
+        }
+      }
+      if(opts.instant)story.references=files.references
+      if(opts.instant&&vision.prefetchOCR&&!tx.loading&&!tx.gen)tx.open().catch(()=>{})
       await batch(files.map(file=>[file]))
       if(process.connected)process.send({done:true})
     }catch{
@@ -736,7 +777,7 @@ async function start(){
     if(!['high','normal','background'].includes(arg.priority))throw Error('Choose high, normal or background priority.')
     opts.priority=arg.priority
   }
-  story=new Story(library,opts.book,{fresh:arg.fresh||arg.benchmark,save:opts.history&&!arg.benchmark});
+  story=new Story(library,opts.book,{fresh:arg.fresh||arg.benchmark,save:opts.history&&!arg.benchmark,reader:!!overlay});
   if(useCatalog&&!arg.watch&&!arg.benchmark){
     search=beginSearch()
     search.prefetched=true
@@ -762,12 +803,7 @@ async function start(){
   vision.prefetchOCR=prefetch
   vision.parallelPaint=ahead&&!opts.instant;
   tx=new Translator(modelDir,ahead?{...opts,threads:opts.shared}:opts);
-  if(overlay){
-    // Share the first model load with OCR. Only overlap on devices that
-    // have enough resources for the existing parallel translation path.
-    if(opts.instant&&prefetch)tx.open().catch(()=>{}) // First use awaits the same promise.
-    return servePages()
-  }
+  if(overlay)return servePages()
   if(arg.watch)return monitor();
   let queue=jobs();
   if(arg['new-only']&&!arg.benchmark)queue=unprocessed(queue);

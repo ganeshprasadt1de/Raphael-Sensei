@@ -17,7 +17,7 @@ const call=async msg=>{
  if(r?.error)throw Error(r.error)
  return r
 }
-const act=fn=>async()=>{try{await fn()}catch(e){say(e.message)}}
+const act=fn=>async event=>{try{await fn(event)}catch(e){say(e.message)}}
 const tell=(action,options)=>api.tabs.sendMessage(tab.id,{action,options})
 function show(r){
  $('start').setAttribute('aria-checked',String(r.enabled))
@@ -124,8 +124,14 @@ for(const [k,v] of Object.entries(labels)){
 document.addEventListener('change',act(async e=>{
  if(e.target.id==='local')return
  hint()
- await save()
- if(e.target.id!=='link'&&$('start').getAttribute('aria-checked')==='true')await start()
+ if(e.target.id!=='link'&&$('start').getAttribute('aria-checked')==='true'){
+   const series=$('series').value.trim()
+   if(!series)throw Error('Enter the series name.')
+   // Dispatch before yielding so closing the popup cannot lose the switch.
+   const prefs=preferences()
+   const [state]=await Promise.all([tell('start',{...prefs,series}),api.storage.local.set({prefs})])
+   show(state)
+ }else await save()
 }))
 act(async()=>{
  const {config}=await api.storage.session.get('config')
