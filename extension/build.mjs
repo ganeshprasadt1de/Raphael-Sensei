@@ -17,10 +17,10 @@ for(const browser of ['chrome','firefox']){
  const dir=path.resolve(here,process.argv[2]||'dist',browser)
  fs.mkdirSync(dir,{recursive:true})
  const firefox=browser==='firefox'
- const manifest={manifest_version:3,name:'Raphael Sensei',version:'1.0.6',icons,description:'Read manga in English using your paired Raphael Sensei computer.',
+ const manifest={manifest_version:3,name:'Raphael Sensei',version:'1.0.7',icons,description:'Read manga in English using your paired Raphael Sensei computer.',
  ...!firefox&&{host_permissions:['http://127.0.0.1/*'],key:'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxeOL1P0UIq+Z7Msoq0lo+Fd81P71LNfKjLifsqXo4EKUvwcWp5l6Tv45L4iQu4S6OBiWBIHhJLbG7kTEHYbRBhsnCNiK9CnhLFWK+q5EjEajl4wvKX/VJ7jZhKBCF7QXsFEpK17ntJB+Mrb2V2Ns4GNcaSzDVFJH7qwQv029gxDgIzHkqyAw2x0M9w7aAuZj5BSceYnIKQavNWeWGorQw6ZNmBzwi29Rc2PtNJKWu+nk0ASfPLahhIk7NwnCxxKRIpAsSDvetayUzC026GhVRYVznxD0K9wKnIIDCP4UdH1zagwFY6e3CdJXdHCBfehL2JZw7PWsI6TbltguGSiNewIDAQAB'},
  action:{default_icon:icons,default_popup:'popup.html',default_title:'Raphael Sensei'},
- permissions:['activeTab','scripting','storage'],
+ permissions:['activeTab','scripting','storage',...(firefox?[]:['alarms'])],
  optional_host_permissions:['http://*/*','https://*/*'],
  background:firefox?{scripts:['background.js']}:{service_worker:'background.js'},
  ...firefox&&{browser_specific_settings:{gecko:{id:'reader@raphael-sensei.local',strict_min_version:'140.0',data_collection_permissions:{required:['websiteContent']}},gecko_android:{strict_min_version:'142.0'}}}}
@@ -31,7 +31,11 @@ for(const browser of ['chrome','firefox']){
    const dest=path.join(dir,file)
    if(file==='reader.js')fs.writeFileSync(dest,fs.readFileSync(path.join(here,file),'utf8').replace('__RAPHAEL_PNG__',assets.get(icons[64]).toString('base64')))
    else if(file!=='manifest.json')fs.copyFileSync(path.join(here,file),dest)
+   if(!firefox&&['popup.js','background.js'].includes(file)){
+     fs.appendFileSync(dest,'\n'+fs.readFileSync(path.join(here,'desktop-update.js'),'utf8'))
+   }
    zip.addLocalFile(dest)
  }
  zip.writeZip(dir+'.zip')
+ if(!firefox&&!process.argv[2])fs.copyFileSync(dir+'.zip',path.resolve(here,'../lib/chromium.zip'))
 }

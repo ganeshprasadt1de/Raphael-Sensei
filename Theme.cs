@@ -294,6 +294,22 @@ partial class Shelf {
         };
         var performance=button("Performance",22,18,150);
         var parallel=button("Parallel tasks",180,18,150);
+        var browser=button("Extension folder",338,18,180);
+        browser.Click+=(sender,args)=>{
+            using(var picker=new FolderBrowserDialog{Description="Select the Raphael Sensei folder loaded in Chrome or Brave. This links it for future updates.",ShowNewFolderButton=false}){
+                if(picker.ShowDialog(dialog)!=DialogResult.OK)return;
+                try{
+                    var start=new System.Diagnostics.ProcessStartInfo(Path.Combine(root,@"runtime\node-v24.24.0-win-x64\node.exe"),"lib/extension-update.mjs \""+picker.SelectedPath+"\""){
+                        WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true
+                    };
+                    using(var proc=System.Diagnostics.Process.Start(start)){
+                        var error=proc.StandardError.ReadToEnd();
+                        proc.WaitForExit();
+                        MessageBox.Show(dialog,proc.ExitCode==0?"Folder linked. Finish reading and open the extension once to activate older versions.":error,Brand);
+                    }
+                }catch(Exception e){MessageBox.Show(dialog,e.Message,Brand);}
+            }
+        };
         var basic=new Panel{Bounds=new Rectangle(22,66,496,343),BackColor=surface};
         var extra=new Panel{Bounds=basic.Bounds,BackColor=surface};
         dialog.Controls.AddRange(new Control[]{basic,extra});

@@ -13,8 +13,8 @@ using System.Runtime.InteropServices;
 
 [assembly: System.Reflection.AssemblyTitle("Raphael Sensei")]
 [assembly: System.Reflection.AssemblyProduct("Raphael Sensei")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.0.6")]
-[assembly: System.Reflection.AssemblyVersion("1.0.6.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.0.7")]
+[assembly: System.Reflection.AssemblyVersion("1.0.7.0")]
 partial class Shelf : Form {
     const string Brand="Raphael Sensei";
     static readonly string home=AppDomain.CurrentDomain.BaseDirectory;
@@ -1093,6 +1093,14 @@ partial class Shelf : Form {
                 WorkingDirectory=root,CreateNoWindow=true,UseShellExecute=false,RedirectStandardInput=true
             };
             browserServer=Process.Start(launch);
+            var sync=new ProcessStartInfo(node,"lib/extension-update.mjs"){
+                WorkingDirectory=root,CreateNoWindow=true,UseShellExecute=false,RedirectStandardError=true
+            };
+            var updater=new Process{StartInfo=sync};
+            updater.ErrorDataReceived+=(s,e)=>{
+                if(e.Data!=null && IsHandleCreated && !IsDisposed)try{BeginInvoke((Action)(()=>log.AppendText(e.Data+Environment.NewLine)));}catch(InvalidOperationException){}
+            };
+            updater.Start();updater.BeginErrorReadLine();
             browserServer.Exited+=(s,e)=>{
                 if(IsHandleCreated&&!IsDisposed)try{BeginInvoke((Action)(()=>log.AppendText("Browser connection unavailable. Check local port 47836."+Environment.NewLine)));}catch(InvalidOperationException){}
             };

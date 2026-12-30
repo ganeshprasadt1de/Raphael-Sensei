@@ -134,6 +134,7 @@ document.addEventListener('change',act(async e=>{
  }else await save()
 }))
 act(async()=>{
+ if(typeof activateDesktopUpdate==='function'&&await activateDesktopUpdate().catch(()=>false))return
  const {config}=await api.storage.session.get('config')
  let {prefs,autoLocal}=await api.storage.local.get(['prefs','autoLocal'])
  const local=supportsLocal&&!!autoLocal

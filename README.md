@@ -4,7 +4,11 @@ Raphael Sensei translates Japanese manga into English on Windows. It keeps a sep
 
 ## Translate a browser tab
 
-Download the Chrome or Firefox ZIP from [GitHub Releases](https://github.com/ganeshprasadt1de/Raphael-Sensei/releases/latest). Extract it into a separate folder for that browser. The desktop updater handles the Windows app. To update Chrome or Brave, extract the Chrome ZIP over the same extension folder. Reload the extension and refresh existing reader tabs once. For Firefox, replace the files and load the temporary extension again.
+Download the Chrome or Firefox ZIP from [GitHub Releases](https://github.com/ganeshprasadt1de/Raphael-Sensei/releases/latest). Extract it into a separate folder for that browser. For Firefox, replace the files and load the temporary extension again.
+
+Chrome and Brave use the extension included in the Windows update. Keep Developer mode on. The app checks standard unpacked folders when it starts. For a custom location, choose **Settings** then **Extension folder** once. Select the folder containing the loaded manifest.json.
+
+For the first upgrade from an older build, open the extension once after the desktop update. Later builds check every minute. Activation waits until you turn off **Translate tab** in all tabs and end any manual pairing session. Auto connect pairs again on this computer. Keep the same browser profile and folder to retain settings and reading history.
 
 1. In Chrome, open `chrome://extensions`, enable **Developer mode** and choose **Load unpacked**. Select the extracted Chrome folder. In desktop Firefox, open `about:debugging#/runtime/this-firefox`. Choose **Load Temporary Add-on** and select `manifest.json` from the extracted Firefox folder. Firefox removes temporary extensions on restart.
 2. On the same computer, open Raphael Sensei 1.0.1 or later. In Chrome or Brave, enable **Settings** then **Auto connect on this computer**. Skip to step 4. The app listens only on 127.0.0.1 port 47836 for local browser translation.
