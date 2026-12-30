@@ -1,3 +1,4 @@
+import {displayBands} from './lib/display.mjs'
 import {consensus,classifyColumns,staggeredColumns} from './lib/reading-consensus.mjs'
 import {shelf} from './lib/shelf.mjs'
 import {exportChapters} from './lib/strips.mjs'
@@ -194,6 +195,13 @@ async function prepare(files,deferStory=false) {
     const stamp=performance.now()
     refined=await consensus(page,det.blocks,vision,det)
     if(refined)times.consensus=seconds(stamp)
+  }
+  if(!edit&&!det.displayVersion){
+    const stamp=performance.now()
+    const result=await displayBands(page,vision,det.blocks)
+    if(result.length){det.blocks=result;boundsChanged=true}
+    det.displayVersion=1
+    times.display=seconds(stamp)
   }
   if(store&&(!cached||refined||boundsChanged)){
     t=performance.now()
