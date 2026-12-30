@@ -7,7 +7,7 @@ import vm from 'node:vm'
 import fs from 'node:fs'
 
 // Exercise the actual extension handler with the first download held back.
-test('Quality preserves reader order but admits the next page during inference',async()=>{
+for(const mode of ['quality','instant'])test(mode+' preserves reader order but admits the next page during inference',async()=>{
  const gate=Promise.withResolvers(),poll=Promise.withResolvers(),second=Promise.withResolvers()
  const posts=[]
  const api={tabs:{onRemoved:{addListener(){}}},runtime:{getManifest:()=>({version:'test'}),onMessage:{addListener(){}}},
@@ -30,7 +30,7 @@ test('Quality preserves reader order but admits the next page during inference',
      return new Response(url.slice(-1),{headers:{'Content-Type':'image/png'}})
    }})
  vm.runInContext(src+'\nstore=async()=>({openKeyCursor:()=>({}),get:()=>({set onsuccess(fn){fn()}})})',env)
- const send=n=>env.translate({options:{mode:'quality',series:'Test'},src:'https://example.com/'+n},{tab:{id:3,url:'https://example.com/read'}})
+ const send=n=>env.translate({options:{mode,series:'Test'},src:'https://example.com/'+n},{tab:{id:3,url:'https://example.com/read'}})
  const first=send(1),next=send(2)
  await second.promise
  assert.deepEqual(posts,[])
@@ -106,10 +106,13 @@ test('a late visible image goes before a speculative download',()=>{
    getComputedStyle:()=>({visibility:'visible'})}
  const reader=fs.readFileSync(new URL('../extension/reader.js',import.meta.url),'utf8')
  vm.runInNewContext(reader.replace(' let capturing=false',' globalThis.check=(mode,node)=>{options={mode};return aheadOfVisiblePage(node)};let capturing=false'),env)
- for(const mode of ['fast','quality']){
+ for(const mode of ['instant','fast','quality']){
    assert.equal(env.check(mode,ahead),true)
    assert.equal(env.check(mode,visible),false)
  }
+ visible.loading='lazy'
+ visible.getBoundingClientRect=image(810).getBoundingClientRect
+ assert.equal(env.check('instant',ahead),true)
  visible.complete=true
  visible.naturalWidth=0
  assert.equal(env.check('fast',ahead),false)

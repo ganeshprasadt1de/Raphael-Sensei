@@ -1,0 +1,11 @@
+Lingo Translate web novel glossary
+https://lingoapp.brasasoft.com/en/blog/cultivation-litrpg-glossary/
+https://github.com/edumartinsrib/web-novel-glossary/tree/16f503af25797372a4d1ad7f76b22b41d633f7c3
+CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+novel-terms.json contains the Japanese terms and English labels.
+test/build-novel.ps1 excludes rows with multiple honorifics.
+
+Optional local source
+RPG Terms Glossary by kinoko
+https://github.com/yoookuri/rm-text-bridge/tree/main/glossary
+The RPG glossary file is available directly from the author.

@@ -4,6 +4,7 @@ import {selected} from './lib/checks.mjs';
 import {ensureFile,plan} from './lib/installation.mjs';
 import {canInstallCUDA} from './lib/install-cuda.mjs';
 import {readJSON,writeJSON} from './lib/story.mjs';
+import {rpg} from './lib/genre.mjs';
 const mode=process.argv[2]||'both';
 if(!['both','fast','quality'].includes(mode))throw Error('Choose Fast, Quality or both.');
 const settings=readJSON('settings.json');
@@ -16,6 +17,10 @@ for(const [file,entry] of selected(mode)){
     ...(length?['-C','-']:[]),'-o',part,entry.url],{stdio:'inherit'}));
 }
 console.log('Translation and image models verified.');
+if(process.argv.includes('--rpg'))await ensureFile(rpg.file,rpg.size,rpg.sha256,(part,length)=>
+  execFileSync('curl.exe',['-q','-fL','--proto','=https','--proto-redir','=https','--retry','2',
+  ...(length?['-C','-']:[]),'-o',part,rpg.url],{stdio:'inherit'}));
+
 if(mode!=='fast')await import('./review-setup.mjs');
 const profile=mode==='both'?(settings.profile==='fast'?'fast':'quality'):mode;
 if(settings.profile!==profile)writeJSON('settings.json',{...settings,profile});

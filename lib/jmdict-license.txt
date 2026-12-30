@@ -1,0 +1,16 @@
+Japanese dictionary data
+
+lib/jmdict.bin is an adapted index of JMdict from the Electronic Dictionary
+Research and Development Group (EDRDG). Copyright EDRDG.
+https://www.edrdg.org/jmdict/j_jmdict.html
+https://www.edrdg.org/edrdg/licence.html
+
+This dictionary index is distributed under Creative Commons Attribution
+ShareAlike 4.0 International.
+https://creativecommons.org/licenses/by-sa/4.0/
+
+Source: JMdict Simplified, English, 3.6.2, 2026-12-28
+https://github.com/scriptin/jmdict-simplified/releases/tag/3.6.2%2B20261228215504
+ZIP SHA256 774e75019d483ae92bd1eb8b1065c33b862566bb12c7bc336fec05560dd3f4e4
+Changes: test/build-jmdict.mjs selects spellings and short English glosses,
+ranks senses by usage and domain, and compresses the entries for local lookup.

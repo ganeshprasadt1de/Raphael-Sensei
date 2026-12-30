@@ -94,12 +94,12 @@ async function chapterKey(msg,sender){
  await selectChapter(tab,scope)
  return scope
 }
-// A smaller image can finish fetching first. Admit Quality requests in
+// A smaller image can finish fetching first. Admit concurrent requests in
 // reader order so the next page cannot become the previous page's context.
 // Only serialize admission. Server inference and page downloads can overlap.
 const admissions=new Map()
 async function translate(msg,sender){
- if(msg.options.mode!=='quality')return submit(msg,sender)
+ if(msg.options.mode==='fast')return submit(msg,sender)
  const tab=sender.tab.id
  const prior=admissions.get(tab)
  let release
@@ -138,7 +138,7 @@ async function submit(msg,sender,prior,admitted){
  }
  if(blob.size>16777216)throw Error('Page exceeds 16 MiB.')
  const sum=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer())
- const key=[tab,scope,JSON.stringify([api.runtime.getManifest().version,config.version,series,mode,lettering,effects,Array.from(new Uint8Array(sum))])]
+ const key=[tab,scope,JSON.stringify(['jmdict-v3',api.runtime.getManifest().version,config.version,series,mode,lettering,effects,Array.from(new Uint8Array(sum))])]
  const token=JSON.stringify(key)
  const cached=await result((await store()).get(key))
  if(cached)return {image:cached.image,cached:true}

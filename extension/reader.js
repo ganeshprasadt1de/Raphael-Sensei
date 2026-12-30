@@ -140,7 +140,7 @@
    frame=0
    for(const [node,item] of items){
      if(!node.isConnected||item.src!==key(node)){remove(node,item);scan();continue}
-     if(item.near&&!item.lookedAhead&&options&&options.mode!=='instant'&&node.localName==='img')preload(node,item)
+     if(item.near&&!item.lookedAhead&&options&&node.localName==='img')preload(node,item)
      if(item.badge||item.state==='working'||item.near&&!item.state)progress(node,item)
      if(item.host&&(item.near||item.last==null||item.showOriginal!==original)){
        position(node,item)
@@ -196,7 +196,7 @@
    const first=node.getBoundingClientRect()
    if(first.top>=innerHeight||first.bottom<=0)return
    item.lookedAhead=true
-   const limit=options.mode==='quality'?3:1
+   const limit=options.mode==='quality'?3:options.mode==='instant'?2:1
    let count=0
    for(const next of document.images){
      if(next===node||!next.src||next.closest('nav,aside,header,footer,[role="banner"],[role="advertisement"],[hidden]'))continue
@@ -213,13 +213,13 @@
  // Only speculate past the viewport when the visible reader image has
  // loaded and entered the queue. Lazy downloads can finish out of order.
  function aheadOfVisiblePage(node){
-   if(node.localName!=='img'||options.mode==='instant')return false
+   if(node.localName!=='img')return false
    const target=node.getBoundingClientRect()
    if(target.top<innerHeight)return false
    for(const image of document.images){
      if(image===node||!image.src||items.get(image)?.state)continue
      const r=image.getBoundingClientRect()
-     if(r.bottom<=0||r.top>=innerHeight||r.height<165||Math.abs(r.left-target.left)>2||Math.abs(r.width-target.width)>2)continue
+     if(r.bottom<=0||r.top>=target.top||r.height<165||Math.abs(r.left-target.left)>2||Math.abs(r.width-target.width)>2)continue
      if(image.complete){
        if(candidate(image))return true
      }else if(!image.closest('nav,aside,header,footer,[role="banner"],[role="advertisement"],[hidden]')&&getComputedStyle(image).visibility==='visible')return true
@@ -229,7 +229,7 @@
  let capturing=false
  async function pump(){
    if(!options||capturing)return
-   const capacity=options.mode==='quality'?4:1
+   const capacity=options.mode==='quality'?4:options.mode==='instant'?3:1
    if(running>capacity)return
    const next=[...items].filter(([node,v])=>{
      if(!v.near||v.state)return false
@@ -256,7 +256,7 @@
      let payload
      try{payload=await page(node)}finally{capturing=false}
      if(!valid())return
-     const position=options.mode==='quality'?Math.round(node.getBoundingClientRect().top+window.scrollY):undefined
+     const position=options.mode!=='fast'?Math.round(node.getBoundingClientRect().top+window.scrollY):undefined
      const request=api.runtime.sendMessage({kind:'page',options,chapter,position,...payload})
      void pump()
      const reply=await request
@@ -333,7 +333,7 @@
      }
      update();void pump()
    },{rootMargin:config.mode==='quality'?'100% 0px 450% 0px':
-     config.mode==='instant'?'100% 0px 260% 0px':'100% 0px 110% 0px'})
+     config.mode==='instant'?'100% 0px 375% 0px':'100% 0px 110% 0px'})
    mutation=new MutationObserver(scan)
    mutation.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['src','srcset','class','width','height','hidden']})
    window.addEventListener('scroll',scroll,true)

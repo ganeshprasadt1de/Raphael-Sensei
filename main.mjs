@@ -1,3 +1,7 @@
+import {matchHeading} from './lib/catalog.mjs'
+import {pageOCR} from './lib/headings.mjs'
+import {joinComplements} from './lib/lexicon.mjs'
+import {normalizeSurnames} from './lib/surnames.mjs'
 import {displayBands} from './lib/display.mjs'
 import {consensus,classifyColumns,staggeredColumns} from './lib/reading-consensus.mjs'
 import {shelf} from './lib/shelf.mjs'
@@ -176,7 +180,7 @@ async function prepare(files,deferStory=false,onSource,onText) {
     det.blocks=joinFragments(det.blocks,page).flatMap(b=>version===2&&grouping===2?splitBalloons(b,det,columnSplit):columnSplit(b,det,true));
     if(version===2&&grouping===2)det.blocks=verticalEffects(det.blocks,page,det);
     if(det.blocks.some(b=>!b.extra))onText?.()
-    await vision.ocr(page,det.blocks);await margins(page,det.blocks,vision);
+    await pageOCR(page,det.blocks,vision);await margins(page,det.blocks,vision);
     if(version===2){await reread(page,det,vision);if(grouping===2)await recoverText(page,det,vision);}
     times.ocr=seconds(t);
   }
@@ -215,7 +219,10 @@ async function prepare(files,deferStory=false,onSource,onText) {
     store.put({...det,columnBounds:2,consensus:3,seg:bytes.toString('base64')})
     times.cacheWrite=seconds(t)
   }
-  if(!edit&&version===2)classifyColumns(det.blocks)
+  if(!edit&&version===2){
+    classifyColumns(det.blocks)
+    if(!story.reviews.has(id))joinComplements(det.blocks,story.glossary)
+  }
   // Bind one catalog result to the chapter, even when OCR was cached.
   if(search?.status==='pending'){
     const lookup=performance.now()
@@ -233,6 +240,7 @@ async function prepare(files,deferStory=false,onSource,onText) {
       story=owner.isolate(queue.map(files=>idFor(files)))
     }
   }
+  if(!edit&&search?.match)matchHeading(det.blocks,search.match,page.width,story.glossary)
   if(edit)restoreCredits(det.blocks,edit.blocks)
   if(search?.match?.credits&&!edit){
     const stamp=performance.now()
@@ -268,7 +276,7 @@ async function finish(current,next,bench=false){
   const {files,page,det,id,label,times}=current;
   const {blocks}=det;
   const history=opts.history?story.history(id,blocks):[];
-  const coming=next?.det.blocks.filter(b=>!b.extra&&!b.catalogCredit&&b.creditParent==null&&b.jp).slice(0,6).map(b=>b.jp)||[];
+  const coming=next?.det.blocks.filter(b=>!b.extra&&!b.catalogCredit&&!b.catalogHeading&&b.creditParent==null&&b.jp).slice(0,6).map(b=>b.jp)||[];
   let t=performance.now();
   if(vision.parallelPaint&&!current.drafted&&!current.paint){
     const predicted=blocks.map(b=>({...b,on:!!b.approved||(!b.extra&&/[ぁ-龯]/.test(b.jp)&&!b.truncated&&(!b.disputedNumbers||b.sourceEdited)&&b.ocrScore>=.62)}))
@@ -278,7 +286,7 @@ async function finish(current,next,bench=false){
   if(!current.drafted){
     const context={history,notes:story.notes,next:coming}
     const draft=!bench&&!arg.fresh&&opts.profile==='fast'&&cache(story.where,'translation',
-      ['fast-page-v1',id,blocks,story.glossary,opts.history,context,opts.gpu,opts.adapter],
+      ['fast-page-v1',!!opts.instant,id,blocks,story.glossary,opts.history,context,opts.gpu,opts.adapter],
       ['models/'+MODELS.fast])
     const saved=draft&&draft.get()
     if(saved){
@@ -347,6 +355,7 @@ async function finish(current,next,bench=false){
     current.references=[]
     current.webTerms=catalogTerms(search.match,blocks,names,story.reviews.get(id),current.references,queueSingleChapter?confirmedSpelling:undefined)
   }
+  normalizeSurnames(blocks,names,search?.match?.names,earlier);
   effects(blocks,story.fx,opts);
   const cropStats={calls:0,reused:0,skipped:0}
   const effectOptions={...opts,visionEngine:vision,tracks:current.tracks,cropStats,
@@ -505,7 +514,7 @@ async function processChapter(queue){
           const {id,det}=p
           const item={blocks:det.blocks,...stream&&{terms:story.glossary},scene:{
             history:opts.history?story.history(id,det.blocks):[],notes:story.notes,
-            next:opts.nextPage?next?.det.blocks.filter(b=>!b.extra&&!b.catalogCredit&&b.creditParent==null&&b.jp).slice(0,6).map(b=>b.jp):[]
+            next:opts.nextPage?next?.det.blocks.filter(b=>!b.extra&&!b.catalogCredit&&!b.catalogHeading&&b.creditParent==null&&b.jp).slice(0,6).map(b=>b.jp):[]
           }}
           items.push(item)
           stream?.push(item)
