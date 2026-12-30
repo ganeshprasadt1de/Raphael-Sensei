@@ -13,8 +13,8 @@ using System.Runtime.InteropServices;
 
 [assembly: System.Reflection.AssemblyTitle("Raphael Sensei")]
 [assembly: System.Reflection.AssemblyProduct("Raphael Sensei")]
-[assembly: System.Reflection.AssemblyInformationalVersion("0.1.0-beta.13")]
-[assembly: System.Reflection.AssemblyVersion("0.1.0.21")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
 partial class Shelf : Form {
     const string Brand="Raphael Sensei";
     static readonly string home=AppDomain.CurrentDomain.BaseDirectory;

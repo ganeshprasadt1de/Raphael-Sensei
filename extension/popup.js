@@ -1,0 +1,113 @@
+'use strict'
+const api=globalThis.browser||chrome,$=id=>document.getElementById(id)
+const labels={threadPercent:'CPU threads (%)',gpuUsagePercent:'GPU use (%)',gpuMemoryPercent:'GPU memory (%)',repairMinRamGiB:'Repair RAM (GiB)',fastMinRamGiB:'Fast RAM (GiB)',draftMinRamGiB:'Draft RAM (GiB)',trackingMinRamGiB:'Tracking RAM (GiB)',dualTrackingMinRamGiB:'Dual tracking RAM (GiB)',fastMinVramMiB:'Fast VRAM (MiB)',draftMinVramMiB:'Draft VRAM (MiB)',repairMinVramMiB:'Repair VRAM (MiB)'}
+let tab,grant,available=false
+const mode=()=>document.querySelector(':checked[name=mode]').value
+function hint(){
+ $('hint').textContent={instant:'Speech and narration. Skips sound effects.',fast:'Translates dialogue with the smaller model.',quality:'Uses visual review and the larger model.'}[mode()]
+}
+function view(settings){
+ $('tools').hidden=settings;$('prefs').hidden=!settings
+ $('reader').setAttribute('aria-pressed',!settings)
+ $('settings').setAttribute('aria-pressed',settings)
+}
+function say(s){$('status').textContent=s}
+const call=async msg=>{
+ const r=await api.runtime.sendMessage(msg)
+ if(r?.error)throw Error(r.error)
+ return r
+}
+const act=fn=>async()=>{try{await fn()}catch(e){say(e.message)}}
+const tell=(action,options)=>api.tabs.sendMessage(tab.id,{action,options})
+function show(r){
+ $('start').setAttribute('aria-checked',String(r.enabled))
+ $('original').disabled=!r.enabled
+ $('original').textContent=r.original?'Show English':'Show original'
+ grant=r.grant
+ $('grant').hidden=!grant
+ if(grant)$('grant').textContent='Allow images from '+grant
+ if(r.enabled)say(r.status+' · '+r.ready+' translated / '+r.count+' detected')
+}
+function limits(){
+ const values={}
+ for(const k of Object.keys(labels)){
+   const input=$(k)
+   if(!input.checkValidity())throw Error('Check '+labels[k])
+   if(input.value)values[k]=input.valueAsNumber
+ }
+ return values
+}
+function preferences(){
+ return {lettering:$('font').value,effects:$('effects').checked?'on':'off',limits:limits(),mode:mode()}
+}
+function save(){return api.storage.local.set({prefs:preferences()})}
+async function start(){
+ if(!available)throw Error('Open a manga website first.')
+ if(!$('series').value.trim())throw Error('Enter the series name.')
+ if(!(await api.storage.session.get('config')).config){view(true);throw Error('Connect your laptop first.')}
+ await save()
+ show(await tell('start',{...preferences(),series:$('series').value.trim()}))
+}
+$('reader').onclick=()=>view(false)
+$('settings').onclick=()=>view(true)
+$('connect').onclick=act(async()=>{
+ const link=$('link').value.trim()
+ const url=new URL(link)
+ if(url.protocol!=='http:'||!url.port||!/^#[-\w]{32}$/.test(url.hash)||! /^(10\.|127\.0\.0\.1$|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(url.hostname)||!/^\d+(\.\d+){3}$/.test(url.hostname))throw Error('Use the private Phone link.')
+ if(!await api.permissions.request({origins:[url.protocol+'//'+url.hostname+'/*']}))throw Error('Allow access to the laptop.')
+ say('Connecting…')
+ const info=await call({kind:'connect',link})
+ $('badge').textContent='Paired'
+ for(const [k,v] of Object.entries(info.limits))if($(k))$(k).placeholder=v||'Auto'
+ view(false);say('Connected to '+url.host)
+})
+$('grant').onclick=act(async()=>{
+ if(await api.permissions.request({origins:[grant+'/*']}))await start()
+})
+$('start').onclick=act(async()=>{
+ if($('start').getAttribute('aria-checked')==='true'){
+   show(await tell('stop'))
+   say('Original pages restored.')
+ }else await start()
+})
+$('original').onclick=act(async()=>show(await tell('original')))
+$('disconnect').onclick=act(async()=>{
+ await api.storage.session.remove('config')
+ $('link').value='';$('badge').textContent='Offline'
+ if(available)show(await tell('stop'))
+ say('Disconnected.')
+})
+$('clear').onclick=act(async()=>{await call({kind:'clear'});say('Browser cache cleared.')})
+for(const [k,v] of Object.entries(labels)){
+ const label=document.createElement('label'),input=document.createElement('input')
+ label.textContent=v
+ Object.assign(input,{id:k,type:'number',step:1,min:k.endsWith('GiB')?2:1,max:k.endsWith('Percent')?100:k.endsWith('GiB')?256:131072,placeholder:'Auto'})
+ label.append(input);$('limits').append(label)
+}
+document.addEventListener('change',act(async e=>{
+ hint()
+ await save()
+ if(e.target.id!=='link'&&$('start').getAttribute('aria-checked')==='true')await start()
+}))
+act(async()=>{
+ const {config}=await api.storage.session.get('config')
+ let {prefs}=await api.storage.local.get('prefs')
+ if(config){$('link').value=config.link;$('badge').textContent='Paired';for(const [k,v] of Object.entries(config.limits||{}))if($(k))$(k).placeholder=v||'Auto'}
+ else view(true)
+ ;[tab]=await api.tabs.query({currentWindow:true,active:true})
+ try{
+   await api.scripting.executeScript({target:{tabId:tab.id},files:['reader.js']})
+   const r=await tell('status')
+   available=true
+   prefs=r.options||prefs
+   $('series').value=r.options?.series||r.title
+   show(r)
+   setInterval(()=>{if(!$('tools').hidden)tell('status').then(show,()=>{})},750)
+ }catch{say('Open a manga website to translate pages.')}
+ if(prefs){
+   $('font').value=prefs.lettering;$('effects').checked=prefs.effects==='on'
+   for(const [k,v] of Object.entries(prefs.limits))$(k).value=v
+   document.querySelector('[name=mode][value='+prefs.mode+']').checked=true
+ }
+ hint()
+})()

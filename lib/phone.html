@@ -43,6 +43,12 @@ body.light #options div{background:#edf3ff}#options div{position:absolute;top:ca
 <body><main id="library">
 <header><h1>Raphael Sensei</h1><div class="row"><button id="appearance">Light</button><button id="refresh">Refresh</button></div></header>
 <p id="notice" role="status">Connecting…</p>
+<details id="quick"><summary>Translate a page</summary>
+<label for="quickName">Series name</label><input id="quickName" maxlength="120">
+<select id="quickMode" aria-label="Page mode"><option value="instant">Instant · Dialogue</option><option value="fast">Fast</option><option value="quality">Quality</option></select>
+<input id="quickFile" type="file" accept="image/jpeg,image/png,image/webp" aria-label="Choose a page">
+<div class="row"><button id="quickSend" class="primary">Translate</button><button id="quickToggle" hidden>Show original</button></div>
+<p id="quickStatus" role="status"></p><img hidden style="width:100%" alt="Page preview" id="quickPage"></details>
 <div class="row"><h2>My library</h2><button id="create">+ New series</button></div><select id="series"></select>
 <section id="openSeries" hidden><header><label for="chapter">Chapter</label><button id="order">Ascending</button></header><select id="chapter"></select>
 <div class="row"><button id="read" class="primary">Read chapter</button></div>

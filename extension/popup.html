@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Raphael Sensei</title><link rel="stylesheet" href="popup.css"><script defer src="popup.js"></script></head>
+<body><header><img class="mark" alt="" src="raphael-48.png"><strong>Raphael Sensei</strong><span id="badge">Offline</span></header>
+<nav><button id="reader" aria-pressed="true">Reader</button><button id="settings" aria-pressed="false">Settings</button></nav>
+<section id="tools">
+<button id="start" role="switch" aria-checked="false">Translate tab<span aria-hidden="true"></span></button>
+<label>Series<input id="series" maxlength="120" placeholder="Enter a series name"></label>
+<fieldset><legend>Japanese to English</legend>
+<label><input type="radio" name="mode" value="instant" checked>Instant</label>
+<label><input type="radio" name="mode" value="fast">Fast</label>
+<label><input type="radio" name="mode" value="quality">Quality</label></fieldset>
+<small id="hint"></small>
+
+<div class="row"><button id="original" disabled>Show original</button></div>
+<button id="grant" hidden></button>
+</section>
+<section id="prefs" hidden>
+<label>Phone link<input type="password" id="link" autocomplete="off" placeholder="http://192.168…"></label>
+<small>Open Phone on your laptop. Start sharing and paste the link here. Use trusted WiFi. HTTP is unencrypted.</small>
+<button id="connect" class="primary">Connect</button>
+<label>Lettering<select id="font"><option value="manga">Manga</option><option value="classic">Classic</option></select></label>
+<label class="check"><input type="checkbox" id="effects" checked>Translate sound effects in Fast and Quality</label>
+<details><summary>Laptop resources</summary><small>Blank fields use desktop settings. Changes apply to the next tab translation.</small><div id="limits"></div></details>
+<div class="row"><button id="clear">Clear cache</button><button id="disconnect">Disconnect</button></div>
+</section><footer id="status" role="status">Choose a tab to translate.</footer></body></html>

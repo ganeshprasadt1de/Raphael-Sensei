@@ -2,6 +2,21 @@
 
 Raphael Sensei translates Japanese manga into English on Windows. It keeps a separate library for each series.
 
+## Translate a browser tab
+
+Download the Chrome or Firefox ZIP from [GitHub Releases](https://github.com/ganeshprasadt1de/Raphael-Sensei/releases/latest). Extract it into a separate folder for that browser. The desktop updater handles the Windows app. Update the extension separately.
+
+1. In Chrome, open `chrome://extensions`, enable **Developer mode** and choose **Load unpacked**. Select the extracted Chrome folder. In desktop Firefox, open `about:debugging#/runtime/this-firefox`. Choose **Load Temporary Add-on** and select `manifest.json` from the extracted Firefox folder. Firefox removes temporary extensions on restart.
+2. Open **Phone** in Raphael Sensei. Start sharing and copy the full link. Use a trusted network. HTTP is unencrypted. Anyone with the link can read the library and upload files.
+3. In the extension, open **Settings**, paste the link and choose **Connect**. Allow the laptop address. Pair again after a browser restart or a new sharing session.
+4. Open a manga page. Check the series name in **Reader** and turn on **Translate tab**. If the site stores images on another host, approve that host in the popup. Use **Alt+R** to compare the original. Turn off the switch to remove the overlay.
+
+The extension sends large page images and canvases near the viewport to the laptop. It may also select other large images. Enable it on reader tabs you trust. AniList uses the series title when web search is enabled. A rotating Raphael Sensei icon marks the page being translated. The popup shows the current page status and the number translated. Each tab keeps its own chapter in a shared browser cache of about 96 MiB. Starting another chapter in that tab clears its previous entries. On a full page reload, turn on **Translate tab** again. Choose **Clear cache** in Settings to remove them.
+
+Instant translates speech and narration. It uses nearby pixels to fill removed lettering. This can blur detailed backgrounds. Fast and Quality include optional sound effects. Quality adds visual review. New pages take longer while models load. **Laptop resources** adjusts browser jobs. Blank fields use the desktop settings.
+
+On phones and tablets, open the sharing link and choose **Translate a page** to upload a single image and compare it with the original.
+
 ## Upgrade on Windows
 
 Choose **Check for updates** in the library. The app checks GitHub for newer Windows releases, including betas. Finish queued work and stop phone sharing before installing. Choose **Yes** to download, verify and restart. Choose **No** to keep your current version.

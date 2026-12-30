@@ -57,6 +57,11 @@ const {values:arg,positionals:args}=parseArgs({allowPositionals:true,options:Obj
 )});
 import {preferences,refreshHardware} from './lib/device.mjs'
 const opts=preferences(readJSON(here('settings.json')));
+const overlay=process.send&&process.env.RAPHAEL_OVERLAY
+if(overlay){
+  Object.assign(opts,JSON.parse(overlay))
+  if(opts.instant){opts.effects=false;opts.trackCharacters=false}
+}
 opts.autoEffects ??= true;
 const useCatalog=arg['web-search']===true||opts.webSearch===true;
 // Keep obsolete preferences out of inference cache keys after upgrades.
@@ -103,7 +108,10 @@ function nvidia(){
 }
 let story,vision,tx,session,search;
 function beginSearch(){
-  const state=startSearch(story.where,story.title,true,true)
+  // Share title metadata across browser chapters. Dialogue stays in its own book.
+  const catalog=overlay?path.join(library,'catalog-'+createHash('sha256').update(story.title).digest('hex')):story.where
+  if(overlay)fs.mkdirSync(catalog,{recursive:true})
+  const state=startSearch(catalog,story.title,true,true)
   state.title=story.title
   return state
 }
@@ -146,7 +154,7 @@ async function prepare(files,deferStory=false) {
   const times={},start=performance.now(),page=await makePage(files);
   times.image=seconds(start);let t=performance.now();
   const edit=story.edits.get(id),version=readingVersion(edit),grouping=edit?.groupingVersion??(edit?1:2);
-  const store=!arg.benchmark&&cache(story.where,'ocr',[id,'offset-v2',grouping,story.edits.has(id),version,opts.vision,opts.gpuOCR,opts.threshold,opts.effects,opts.adapter],['comic-text-detector.onnx','encoder_model.onnx','decoder_model.onnx','vocab.txt'].map(f=>'models/'+f));
+  const store=!arg.benchmark&&cache(story.where,'ocr',[id,'offset-v2',grouping,story.edits.has(id),version,opts.vision,opts.gpuOCR,opts.threshold,opts.instant?'captions':opts.effects,opts.adapter],['comic-text-detector.onnx','encoder_model.onnx','decoder_model.onnx','vocab.txt'].map(f=>'models/'+f));
   let det=store&&store.get();
   if(det?.columnBounds===true&&det.blocks.some(b=>b.staggered))det=null
   const cached=!!det
@@ -159,6 +167,7 @@ async function prepare(files,deferStory=false) {
   }else{
     warmFast()
     det=await vision.detect(page);times.detect=seconds(t);t=performance.now();
+    if(opts.instant)det.blocks=det.blocks.filter(b=>!b.extra||b.h>=3*b.w&&b.h>=page.height*.12)
     det.blocks=joinFragments(det.blocks,page).flatMap(b=>version===2&&grouping===2?splitBalloons(b,det,columnSplit):columnSplit(b,det,true));
     if(version===2&&grouping===2)det.blocks=verticalEffects(det.blocks,page,det);
     await vision.ocr(page,det.blocks);await margins(page,det.blocks,vision);
@@ -181,7 +190,7 @@ async function prepare(files,deferStory=false) {
     }
   }
   let refined=false
-  if(!edit&&version===2&&det.consensus!==2){
+  if(!edit&&version===2&&det.consensus!==3){
     const stamp=performance.now()
     refined=await consensus(page,det.blocks,vision,det)
     if(refined)times.consensus=seconds(stamp)
@@ -190,7 +199,7 @@ async function prepare(files,deferStory=false) {
     t=performance.now()
     const bytes=Buffer.allocUnsafe(det.seg.length)
     for(let i=0;i<bytes.length;i++)bytes[i]=det.seg[i]>.39?2:det.seg[i]>.18?1:0
-    store.put({...det,columnBounds:2,consensus:2,seg:bytes.toString('base64')})
+    store.put({...det,columnBounds:2,consensus:3,seg:bytes.toString('base64')})
     times.cacheWrite=seconds(t)
   }
   if(!edit&&version===2)classifyColumns(det.blocks)
@@ -206,7 +215,7 @@ async function prepare(files,deferStory=false) {
     coverQueue=null
     if(conflictingCover(search?.match,det.blocks,page.height)){
       console.warn('Cover credits conflict with the series. Check the archive title.')
-      search={status:'conflict'}
+      search={status:'conflict',title:story.title}
       owner=story
       story=owner.isolate(queue.map(files=>idFor(files)))
     }
@@ -359,7 +368,9 @@ async function finish(current,next,bench=false){
     scene.cropStats=cropStats;
     times.effects+=seconds(start);t+=performance.now()-start;
   }
-  const canvas=compose(page,bg,blocks,strokes);
+  // The reader displays the source directly if there is no translated ink.
+  const render=!overlay||blocks.some(b=>b.on&&b.en&&japanese(b.jp))
+  const canvas=render&&compose(page,bg,blocks,strokes);
   const name=label.slice(-82)+'-'+id.slice(0,7)+'-'+opts.profile;
   const relative=path.relative(input,path.dirname(files[0]));
   const chapterFolder=relative&&!relative.startsWith('..')&&!path.isAbsolute(relative)?relative:null;
@@ -368,11 +379,11 @@ async function finish(current,next,bench=false){
     ...current.catalogId&&{catalog:{url:'https://anilist.co/manga/'+current.catalogId,names:current.webTerms,references:current.references}},devices:current.info||tx.info||{model:'approved text only'},vision:vision.backends};
   // Compress independent editor layers in parallel. Keep memory bounded on large pages.
   const parallelPNG=!bench&&opts.html&&page.width*page.height<=8e6&&opts.threadBudget>=4&&os.freemem()>2*1024**3;
-  const [png,...layers]=parallelPNG
+  const [png,...layers]=!render?[null]:parallelPNG
     ?await Promise.all([canvas,page,bg].map(c=>encodePNG(c,true))):[encodePNG(canvas)];
   times.drawPNG=seconds(t);t=performance.now();
   const target=path.join(outDir,name);
-  if(!bench){
+  if(!bench&&!overlay){
     fs.writeFileSync(target+'.png.tmp',png);
     fs.renameSync(target+'.png.tmp',target+'.png');
     if(opts.html)fs.writeFileSync(target+'.html',html(page,bg,proj,layers.map(b=>'data:image/png;base64,'+b.toString('base64'))));
@@ -382,16 +393,17 @@ async function finish(current,next,bench=false){
   const report={...times,total};
   const needs=blocks.filter(b=>b.on&&b.flags.length>0).length;
   if(!bench){
-    writeJSON(target+'.json',{...proj,seconds:report,files:files.map(f=>path.basename(f))});
+    if(!overlay)writeJSON(target+'.json',{...proj,seconds:report,files:files.map(f=>path.basename(f))});
     if(opts.history){
       story.commit(id,blocks,label,scene,path.basename(path.dirname(files[0])),proj.catalog);
       if(!owner)writeJSON(path.join(story.where,'context.json'),{...memory(story.pages),...characterHistory(story.pages)});
     }
     if(process.env.RAPHAEL_DESKTOP)console.log('Page '+(++savedCount)+' of '+jobTotal+' saved. '+needs+(needs===1?' item flagged for review.':' items flagged for review.'));
-    else console.log('Saved',target+'.png',opts.html?'and editable HTML':'');
+    else if(!overlay)console.log('Saved',target+'.png',opts.html?'and editable HTML':'');
   }
 
   console.log(' ',blocks.filter(b=>b.on).length,'lettered,',needs,'marked for review.',JSON.stringify(report));
+  if(overlay&&process.connected)process.send({name,png})
   return report;
 }
 function unprocessed(queue){
@@ -432,12 +444,13 @@ async function batch(queue){
 async function processChapter(queue){
   if(arg['new-only']&&arg.watch)queue=unprocessed(queue);
   if(!queue.length){console.log('Place PNG, JPEG or WebP pages in '+input);return;}
-  confirmedSpelling.clear()
+  if(!overlay)confirmedSpelling.clear()
   coverQueue=queue.every(files=>path.dirname(files[0])===path.dirname(queue[0][0]))?queue:null
   queueSingleChapter=!!coverQueue
   story.refresh();
   if(useCatalog){
-    if(!search?.prefetched||search.title!==story.title)search=beginSearch()
+    if((!overlay&&!search?.prefetched)||search?.title!==story.title||
+       (overlay&&search?.expires<=Date.now()))search=beginSearch()
     search.prefetched=false
     if(search.status!=='pending')console.log('Series search: '+search.status+'.')
   }
@@ -603,7 +616,7 @@ async function processChapter(queue){
     }
     return;
   }
-  recent.length=0
+  if(!overlay)recent.length=0
   portraitCache??=opts.trackCharacters&&!arg['no-cast']&&hasMagi(modelDir)?new Magi(modelDir,opts):null
   if(vision.prefetchOCR&&queue.length>1){
     // Start model loading on the first miss. Cached chapters may need neither model.
@@ -627,6 +640,19 @@ async function processChapter(queue){
     await finish(current,next);
     current=null;
     if(queue[i+1])current=next||await prepare(queue[i+1]);
+  }
+}
+async function servePages(){
+  const {on}=await import('node:events')
+  if(!process.connected)return
+  for await(const [files] of on(process,'message',{close:['disconnect']})){
+    try{
+      await batch(files.map(file=>[file]))
+      if(process.connected)process.send({done:true})
+    }catch{
+      if(process.connected)process.send({error:true})
+      break
+    }
   }
 }
 async function monitor(){
@@ -698,10 +724,16 @@ async function start(){
     opts.localCUDA&&os.freemem()>=(opts.fastMinRamGiB??8)*1024**3&&hardware.freeWithinTargetMiB>=(opts.fastMinVramMiB??6000)
   const slots=prefetch?Math.min(opts.ocrThreads,opts.shared,Math.floor((opts.threadBudget-opts.shared)/2)):0
   const repair=ahead?Math.min(opts.repairThreads,opts.threadBudget-opts.shared-slots):opts.repairThreads;
-  vision=new Vision(modelDir,{...opts,threads:slots||opts.threads,ocrThreads:slots||opts.ocrThreads,repairThreads:repair});
+  vision=new Vision(modelDir,{...opts,effects:opts.instant||opts.effects,threads:slots||opts.threads,ocrThreads:slots||opts.ocrThreads,repairThreads:repair});
   vision.prefetchOCR=prefetch
-  vision.parallelPaint=ahead;
+  vision.parallelPaint=ahead&&!opts.instant;
   tx=new Translator(modelDir,ahead?{...opts,threads:opts.shared}:opts);
+  if(overlay){
+    // Share the first model load with OCR. Only overlap on devices that
+    // have enough resources for the existing parallel translation path.
+    if(opts.instant&&prefetch)tx.open().catch(()=>{}) // First use awaits the same promise.
+    return servePages()
+  }
   if(arg.watch)return monitor();
   let queue=jobs();
   if(arg['new-only']&&!arg.benchmark)queue=unprocessed(queue);
