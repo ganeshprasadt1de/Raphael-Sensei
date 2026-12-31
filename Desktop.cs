@@ -13,8 +13,8 @@ using System.Runtime.InteropServices;
 
 [assembly: System.Reflection.AssemblyTitle("Raphael Sensei")]
 [assembly: System.Reflection.AssemblyProduct("Raphael Sensei")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.0.7")]
-[assembly: System.Reflection.AssemblyVersion("1.0.7.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.0.8")]
+[assembly: System.Reflection.AssemblyVersion("1.0.8.0")]
 partial class Shelf : Form {
     const string Brand="Raphael Sensei";
     static readonly string home=AppDomain.CurrentDomain.BaseDirectory;
@@ -91,6 +91,7 @@ partial class Shelf : Form {
                 if(!UpdateIdle())return;
                 commands.WriteLine("install");
                 commands.Close();
+                exiting=true;
                 Close();
             }
         }catch(Exception e){
@@ -145,7 +146,92 @@ partial class Shelf : Form {
         var start=new ProcessStartInfo(node,"lib/device.mjs"){
             WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true};
         start.EnvironmentVariables["TEMP"]=start.EnvironmentVariables["TMP"]=Directory.CreateDirectory(Path.Combine(root,@"runtime\temp")).FullName;
-        using(var check=Process.Start(start)){}
+        using(var check=workers==IntPtr.Zero?Process.Start(start):RunWorker(start)){}
+    }
+    bool closeToTray,exiting;
+    NotifyIcon tray;
+    ContextMenuStrip trayMenu;
+    FormWindowState lastState=FormWindowState.Normal;
+    void RestoreLibrary(){
+        if(exiting||IsDisposed)return;
+        if(!Visible)Show();
+        if(WindowState==FormWindowState.Minimized)WindowState=lastState;
+        Activate();
+        if(tray!=null)tray.Visible=false;
+    }
+    void HideLibrary(){
+        if(tray==null){
+            trayMenu=new ContextMenuStrip();
+            trayMenu.Items.Add("Open Main Window",null,(s,e)=>RestoreLibrary());
+            trayMenu.Items.Add(new ToolStripSeparator());
+            trayMenu.Items.Add("Exit",null,(s,e)=>{
+                if(busy||jobs.Count>0){
+                    if(MessageBox.Show("Stop the current translation and discard queued tasks? Saved pages will remain.",
+                        Brand,MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+                }
+                exiting=true;
+                Close();
+            });
+            tray=new NotifyIcon{Icon=Icon,Text=Brand,ContextMenuStrip=trayMenu};
+            tray.MouseClick+=(s,e)=>{if(e.Button==MouseButtons.Left)RestoreLibrary();};
+        }
+        tray.Visible=true;
+        if(pairing!=null&&pairing.Visible)pairing.Hide();
+        Hide();
+    }
+    void ClosingLibrary(object sender,FormClosingEventArgs e){
+        if(exiting||e.CloseReason!=CloseReason.UserClosing)return;
+        if(closeToTray){
+            e.Cancel=true;
+            HideLibrary();
+        }else if(busy){
+            e.Cancel=true;
+            MessageBox.Show(this,"Translation is running. Please wait until it finishes.",Brand);
+        }
+    }
+    void ShutdownLibrary(){
+        exiting=true;
+        if(tray!=null){tray.Visible=false;tray.Dispose();trayMenu.Dispose();}
+        var services=new[]{host,browserServer};
+        StopPhone();
+        if(browserServer!=null)try{browserServer.StandardInput.Close();}catch(IOException){}
+        // Let the servers close their HTTP connections and flush reading history.
+        var elapsed=Stopwatch.StartNew();
+        foreach(var service in services)if(service!=null){
+            try{service.WaitForExit(Math.Max(0,1200-(int)elapsed.ElapsedMilliseconds));}
+            catch(InvalidOperationException){}
+            finally{service.Dispose();}
+        }
+    }
+
+    // Only app workers join this job. The installer must survive application exit.
+    [DllImport("kernel32.dll",SetLastError=true)] static extern IntPtr CreateJobObject(IntPtr attributes,string name);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool SetInformationJobObject(IntPtr job,int type,ref JobLimits limits,int size);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool AssignProcessToJobObject(IntPtr job,IntPtr process);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    // JOBOBJECT_EXTENDED_LIMIT_INFORMATION layout for the x64 desktop build.
+    [StructLayout(LayoutKind.Explicit,Size=144)]
+    struct JobLimits { [FieldOffset(16)] public uint Flags; }
+    static IntPtr workers;
+    static void StartWorkers(){
+        workers=CreateJobObject(IntPtr.Zero,null);
+        var limits=new JobLimits{Flags=0x2000}; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if(workers==IntPtr.Zero||!SetInformationJobObject(workers,9,ref limits,Marshal.SizeOf(limits)))
+            throw new System.ComponentModel.Win32Exception();
+    }
+    static void StartWorker(Process child){
+        child.Start();
+        if(!AssignProcessToJobObject(workers,child.Handle)){
+            var error=new System.ComponentModel.Win32Exception();
+            if(child.HasExited)return;
+            child.Kill();
+            throw error;
+        }
+    }
+    static Process RunWorker(ProcessStartInfo start){
+        var child=new Process{StartInfo=start};
+        try{StartWorker(child);return child;}
+        catch{child.Dispose();throw;}
     }
     public Shelf(){
         Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Text=Brand;StartPosition=FormStartPosition.CenterScreen;
@@ -169,6 +255,7 @@ partial class Shelf : Form {
         if(File.Exists(config)){
             var settings=json.Deserialize<Dictionary<string,object>>(File.ReadAllText(config));
             object value;
+            closeToTray=settings.TryGetValue("closeToTray",out value)&&object.Equals(value,true);
             if(settings.TryGetValue("profile",out value)&&Convert.ToString(value)=="fast")mode.SelectedIndex=1;
             if(settings.TryGetValue("lettering",out value)&&Convert.ToString(value)=="classic")lettering.SelectedIndex=1;
         }
@@ -183,7 +270,7 @@ partial class Shelf : Form {
             if(old!=null)chapters.SelectedItem=chapters.Items.Cast<Chapter>().FirstOrDefault(c=>c.Title==old.Title)??Choice;
         });
         queueButton.Click+=(s,e)=>ShowQueue();QueueStatus();
-        FormClosed+=(s,e)=>StopPhone();
+        Resize+=(s,e)=>{if(WindowState!=FormWindowState.Minimized)lastState=WindowState;};
         titles.SelectedIndexChanged+=(s,e)=>Safe(Reload);
         chapters.SelectedIndexChanged+=(s,e)=>read.Enabled=Choice!=null;
         editNames.Click+=(s,e)=>Safe(EditNames);
@@ -201,11 +288,11 @@ partial class Shelf : Form {
         AllowDrop=true;
         DragEnter+=(s,e)=>e.Effect=e.Data.GetDataPresent(DataFormats.FileDrop)?DragDropEffects.Copy:DragDropEffects.None;
         DragDrop+=(s,e)=>Safe(()=>ImportFiles((string[])e.Data.GetData(DataFormats.FileDrop)));
-        FormClosing+=(s,e)=>{if(busy){e.Cancel=true;MessageBox.Show("Translation is running. Please wait until it finishes.");}};
+        FormClosing+=ClosingLibrary;
         if(!File.Exists(Path.Combine(root,"desktop.mjs")))throw new IOException("Extract the Raphael Sensei Windows ZIP and run 01_Setup.cmd first.");
         Directory.CreateDirectory(books);
         Shown+=(s,e)=>{StartBrowser();CheckCovers();};
-        FormClosed+=(s,e)=>{if(browserServer!=null)try{browserServer.StandardInput.Close();}catch{}};
+        FormClosed+=(s,e)=>ShutdownLibrary();
         LoadBooks(null);
     }
     void AttachDeleteMenu(ListBox list,bool series){
@@ -285,7 +372,7 @@ partial class Shelf : Form {
             var start=new ProcessStartInfo(node,"lib/covers.mjs --refresh "+id){
                 WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true
             };
-            using(var p=Process.Start(start)){
+            using(var p=RunWorker(start)){
                 var result=p.StandardOutput.ReadToEnd().Trim();
                 p.WaitForExit();
                 e.Result=result.Length==0?"Could not refresh context.":result;
@@ -333,7 +420,7 @@ partial class Shelf : Form {
             var start=new ProcessStartInfo(node,"lib/covers.mjs"){
                 WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true
             };
-            using(var p=Process.Start(start)){
+            using(var p=RunWorker(start)){
                 string id;
                 while((id=p.StandardOutput.ReadLine())!=null){
                     if(IsDisposed||!IsHandleCreated)break;
@@ -440,7 +527,7 @@ partial class Shelf : Form {
             WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,
             RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
         var serializer=new JavaScriptSerializer();
-        using(var p=Process.Start(start)){
+        using(var p=RunWorker(start)){
             var error=p.StandardError.ReadToEndAsync();
             var bytes=Encoding.UTF8.GetBytes(serializer.Serialize(request));
             p.StandardInput.BaseStream.Write(bytes,0,bytes.Length);
@@ -549,7 +636,7 @@ partial class Shelf : Form {
         var start=new ProcessStartInfo(node,"lib/open-folder.mjs "+Path.GetFileName(folder)+" "+name){
             WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,
             RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
-        using(var child=Process.Start(start)){
+        using(var child=RunWorker(start)){
             var error=child.StandardError.ReadToEndAsync();
             string dir=child.StandardOutput.ReadToEnd().Trim();
             child.WaitForExit();
@@ -668,12 +755,12 @@ partial class Shelf : Form {
         var worker=new System.ComponentModel.BackgroundWorker();
         worker.DoWork+=(s,e)=>{
             using(var p=new Process{StartInfo=start}){
-                Action<string,bool> line=(data,error)=>{if(data!=null)BeginInvoke(new Action(()=>{
+                Action<string,bool> line=(data,error)=>{if(data!=null&&!exiting)try{BeginInvoke(new Action(()=>{
                     if(log.TextLength>24000)log.Clear();
                     Report(data,error);
-                }));};
+                }));}catch(InvalidOperationException){if(!exiting)throw;}};
                 p.OutputDataReceived+=(o,a)=>line(a.Data,false);p.ErrorDataReceived+=(o,a)=>line(a.Data,true);
-                p.Start();p.BeginOutputReadLine();p.BeginErrorReadLine();
+                StartWorker(p);p.BeginOutputReadLine();p.BeginErrorReadLine();
                 using(var stream=p.StandardInput.BaseStream)stream.Write(payload,0,payload.Length);
                 p.WaitForExit();e.Result=p.ExitCode;
             }
@@ -1092,7 +1179,7 @@ partial class Shelf : Form {
             var launch=new ProcessStartInfo(node,"lib/phone.mjs --browser"){
                 WorkingDirectory=root,CreateNoWindow=true,UseShellExecute=false,RedirectStandardInput=true
             };
-            browserServer=Process.Start(launch);
+            browserServer=RunWorker(launch);
             var sync=new ProcessStartInfo(node,"lib/extension-update.mjs"){
                 WorkingDirectory=root,CreateNoWindow=true,UseShellExecute=false,RedirectStandardError=true
             };
@@ -1162,7 +1249,7 @@ partial class Shelf : Form {
                 RedirectStandardOutput=true,StandardOutputEncoding=Encoding.UTF8};
             var p=new Process{StartInfo=start,EnableRaisingEvents=true};
             p.OutputDataReceived+=(o,a)=>{
-                if(a.Data==null||IsDisposed||!IsHandleCreated)return;
+                if(a.Data==null||exiting||IsDisposed||!IsHandleCreated)return;
                 BeginInvoke(new Action(()=>Safe(()=>{
                     if(host!=p)return;
                     var msg=json.Deserialize<Dictionary<string,string>>(a.Data);
@@ -1182,9 +1269,9 @@ partial class Shelf : Form {
                 })));
             };
             p.Exited+=(o,a)=>{
-                if(!IsDisposed&&IsHandleCreated)BeginInvoke(new Action(()=>{if(host==p){stop();detail.Text="Sharing ended. Check your network and setup.";}p.Dispose();}));
+                if(!exiting&&!IsDisposed&&IsHandleCreated)BeginInvoke(new Action(()=>{if(host==p){stop();detail.Text="Sharing ended. Check your network and setup.";}p.Dispose();}));
             };
-            p.Start();host=p;p.BeginOutputReadLine();phone.Text="Sharing";toggle.Text="Stop sharing";addresses.Enabled=false;
+            StartWorker(p);host=p;p.BeginOutputReadLine();phone.Text="Sharing";toggle.Text="Stop sharing";addresses.Enabled=false;
             detail.Text="Starting sharing...";
         });
         dialog.FormClosing+=(s,e)=>{if(host!=null&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;dialog.Hide();}};
@@ -1199,11 +1286,29 @@ partial class Shelf : Form {
         Application.SetCompatibleTextRenderingDefault(false);
         bool first;
         using(var locker=new System.Threading.Mutex(true,@"Local\RaphaelSenseiDesktop",out first)){
-            if(!first){MessageBox.Show(Brand+" is already open.");return;}
+            if(!first){
+                System.Threading.EventWaitHandle signal;
+                if(System.Threading.EventWaitHandle.TryOpenExisting(@"Local\RaphaelSenseiShow",out signal)){
+                    using(signal)signal.Set();
+                }else MessageBox.Show(Brand+" is already open.");
+                return;
+            }
             if(args.Length==1&&args[0]=="--updated")MessageBox.Show("Raphael Sensei has been updated.",Brand);
             if(args.Length==2&&args[0]=="--update-failed")MessageBox.Show("Update failed. "+args[1],Brand);
-            Safe(RefreshHardware);
-            Safe(()=>Application.Run(new Shelf()));
+            Safe(()=>{
+                try{
+                    StartWorkers();
+                    Safe(RefreshHardware);
+                    using(var shelf=new Shelf()){
+                        using(var wake=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.AutoReset,@"Local\RaphaelSenseiShow")){
+                            var listener=System.Threading.ThreadPool.RegisterWaitForSingleObject(wake,(o,t)=>{
+                                try{shelf.BeginInvoke(new Action(shelf.RestoreLibrary));}catch(InvalidOperationException){}
+                            },null,-1,false);
+                            try{Application.Run(shelf);}finally{listener.Unregister(null);}
+                        }
+                    }
+                }finally{if(workers!=IntPtr.Zero)CloseHandle(workers);}
+            });
         }
     }
 }

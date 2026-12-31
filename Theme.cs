@@ -277,7 +277,10 @@ partial class Shelf {
 
 partial class Shelf {
     void ShowSettings(){
-        using(var dialog=SettingsDialog())if(dialog.ShowDialog(this)==DialogResult.OK)CheckCovers();
+        using(var dialog=SettingsDialog())if(dialog.ShowDialog(this)==DialogResult.OK){
+            closeToTray=((CheckBox)dialog.Controls["closeToTray"]).Checked;
+            CheckCovers();
+        }
     }
     Form SettingsDialog(){
         var file=Path.Combine(root,"settings.json");
@@ -384,7 +387,7 @@ partial class Shelf {
         label(extra,"Fast translation also needs the RAM listed for artwork repair. Fast checks GPU space within your budget. Quality checks free GPU memory. Lower limits can increase memory pressure.",18,257,462,79);
         bool initialEffects=!stored.ContainsKey("autoEffects")||!object.Equals(stored["autoEffects"],false);
         var translateEffects=new CheckBox{Name="autoEffects",Text="Translate sound effects",
-            ForeColor=ink,Checked=initialEffects,Bounds=new Rectangle(22,417,496,32)};
+            ForeColor=ink,Checked=initialEffects,Bounds=new Rectangle(22,411,496,30)};
         dialog.Controls.Add(translateEffects);
         defaults.Add(()=>translateEffects.Checked=true);
         saveFields.Add(data=>{
@@ -392,13 +395,18 @@ partial class Shelf {
         });
         bool initialSearch=stored.ContainsKey("webSearch")&&object.Equals(stored["webSearch"],true);
         var webSearch=new CheckBox{Name="webSearch",Text="Search AniList for covers, titles and names",
-            ForeColor=ink,Checked=initialSearch,Bounds=new Rectangle(22,449,496,30)};
+            ForeColor=ink,Checked=initialSearch,Bounds=new Rectangle(22,441,496,30)};
         dialog.Controls.Add(webSearch);
-        label(dialog,"AniList receives the series title. Results stay on this device.",39,480,478,38);
+        label(dialog,"AniList receives the series title. Results stay on this device.",39,469,478,24);
         defaults.Add(()=>webSearch.Checked=false);
         saveFields.Add(data=>{
             if(webSearch.Checked!=initialSearch)data["webSearch"]=webSearch.Checked;
         });
+        var trayOption=new CheckBox{Name="closeToTray",Text="Minimize to the system tray when closing the window",
+            ForeColor=ink,Checked=closeToTray,Bounds=new Rectangle(22,493,496,30)};
+        dialog.Controls.Add(trayOption);
+        defaults.Add(()=>trayOption.Checked=false);
+        saveFields.Add(data=>{if(trayOption.Checked!=closeToTray)data["closeToTray"]=trayOption.Checked;});
         var reset=button("Restore defaults",22,526,151);
         reset.Click+=(s,e)=>{foreach(var restore in defaults)restore();};
         var cancel=button("Cancel",314,526,94);
