@@ -62,7 +62,7 @@
    if(!options||document.hidden)return
    if(currentRoute()!==route){changeChapter();return}
 
-   if(!reconnecting&&performance.now()>=checkAt&&[...items.values()].some(i=>i.state==='offline')){
+   if(!reconnecting&&performance.now()>=checkAt&&(aheadOffline||[...items.values()].some(i=>i.state==='offline'))){
      reconnecting=true
      const turn=epoch
      api.runtime.sendMessage({kind:'reconnect'}).then(r=>{
@@ -215,7 +215,7 @@
    if(node.loading==='lazy')node.loading='eager'
  }
  function identify(u){
-   const m=u.pathname.match(/^(.*?(?:chapter|ch)[/_.-]+)(\d+(?:\.\d+)?)\/?$/i)
+   const m=u.pathname.match(/^(.*(?:^|[/_.-])(?:chapter|ch)[/_.-]+)(\d+(?:\.\d+)?)(?:\.html?)?\/?$/i)
    if(m)return [m[1],Number(m[2])]
    for(const k of ['chapter','ch']){
      const value=u.searchParams.get(k)
@@ -250,9 +250,24 @@
    }
    return best
  }
- let preview,progressAhead=''
+ let preview,progressAhead='',aheadOffline=false
+ let retryTimer,retries=0
+ function retryNow(){
+   clearTimeout(retryTimer)
+   if(!options?.ahead||!retries)return
+   preview?.abort()
+   preview=null
+   void pump()
+ }
  async function prepareNext(turn){
-   const active=()=>turn===epoch&&currentRoute()===route&&!preview.signal.aborted
+   const controller=preview
+   const active=()=>turn===epoch&&currentRoute()===route&&preview===controller&&!controller.signal.aborted
+   const retry=message=>{
+     progressAhead=message
+     if(retries>=3)return
+     progressAhead+=' · retrying'
+     retryTimer=setTimeout(retryNow,1000*2**retries++)
+   }
    const routes=[]
    let next=nextRoute(document,chapter)
    if(!next){progressAhead='No next chapter link found';return}
@@ -261,8 +276,14 @@
        routes.push(next)
        const ack=await api.runtime.sendMessage({kind:'ahead',chapter,routes})
        if(!active()||!ack?.ok)return
+       if(ack.complete){
+         next=ack.next
+         progressAhead=routes.length===2?'2 chapters processed ahead':'1 chapter processed ahead'
+         continue
+       }
        const url=new URL(next,location.origin)
        const response=await fetch(url,{mode:'same-origin',credentials:'same-origin',redirect:'error',signal:preview.signal})
+       if(!response.ok&&response.status<500&&response.status!==408){progressAhead='Chapter unavailable ('+response.status+')';return}
        if(!response.ok||!response.headers.get('content-type')?.includes('text/html'))throw Error()
        const template=document.createElement('template')
        template.innerHTML=await response.text()
@@ -282,9 +303,20 @@
          }catch{}
        }
        if(!sources.size)throw Error()
-       let completed=0,failed=0
+       let completed=0,failed=0,index=0
+       const pending=[]
+       const process=async(payload,position)=>{
+           const reply=await api.runtime.sendMessage({kind:'page',chapter:next,ahead:true,options,position,...payload})
+           if(!active())return
+           if(reply.grant){grant=reply.grant;progressAhead='Allow the image host to continue';return}
+           if(reply.offline){aheadOffline=true;progressAhead='Desktop offline';return}
+           if(reply.stored||reply.empty)completed++
+           else failed++
+       }
+       // Overlap downloads in the worker, which admits requests in reader order.
        for(const [src,{w,h}] of sources){
-         if(!active())return
+         if(pending.length>=3)await pending.shift()
+         if(!active()||grant||aheadOffline)break
          progressAhead='Chapter +'+routes.length+' · '+completed+' / '+sources.size+' processed'
          try{
            let payload
@@ -302,20 +334,20 @@
              payload=await page(image)
            }
            if(!active())return
-           const reply=await api.runtime.sendMessage({kind:'page',chapter:next,ahead:true,options,position:completed,...payload})
-           if(!active())return
-           if(reply.grant){grant=reply.grant;progressAhead='Allow the image host to continue';return}
-           if(reply.offline){progressAhead='Desktop offline';return}
-           if(reply.stored||reply.empty)completed++
-           else failed++
+           if(grant||aheadOffline)break
+           pending.push(process(payload,index++).catch(()=>{failed++}))
          }catch{failed++}
        }
-       if(!active())return
-       if(failed||!completed){progressAhead='Ahead '+routes.length+' incomplete';return}
-       progressAhead=routes.length+' chapter'+(routes.length===1?'':'s')+' processed ahead'
+       await Promise.all(pending)
+       if(!active()||grant||aheadOffline)return
+       if(failed||!completed){retry('Ahead '+routes.length+' incomplete');return}
        next=nextRoute(doc,next)
+       const saved=await api.runtime.sendMessage({kind:'ahead',chapter,routes,complete:true,next})
+       if(!active()||!saved?.ok)return
+       progressAhead=routes.length+' chapter'+(routes.length===1?'':'s')+' processed ahead'
      }
-   }catch{if(active())progressAhead='Could not load the next chapter'}
+     retries=0
+   }catch{if(active())retry('Could not load the next chapter')}
  }
  function scheduleAhead(){
    if(!options?.ahead||preview||!items.size||running||grant)return
@@ -400,7 +432,10 @@
  }
  function stop(){
    options=null;epoch++;running=0;capturing=false;original=false;grant=''
-   preview?.abort();preview=null;progressAhead=''
+   preview?.abort();preview=null;aheadOffline=false;progressAhead=''
+   if(retryTimer)clearTimeout(retryTimer)
+   retryTimer=null;retries=0
+   window.removeEventListener('online',retryNow)
    clearInterval(heartbeat)
    cancelAnimationFrame(scrollFrame);scrollFrame=0
    mutation?.disconnect();observer?.disconnect()
@@ -415,7 +450,7 @@
  }
  function seriesTitle(){
    let title=(document.querySelector('meta[property="og:title"]')?.content||document.title)
-     .replace(/\s*[-|:–]?\s*(?:chapter|ch\.?|第)\s*\d.*$/i,'').trim().slice(0,120)
+     .replace(/\s*[-|:–]?\s*(?:chapter|ch\.?|第)\s*\d.*$/i,'').replace(/\s+[-|:]\s*raw\s*$/i,'').trim().slice(0,120)
    if(!title){
      const parts=location.pathname.split('/').filter(Boolean)
      const index=parts.findIndex(p=>/^(chapter|ch)(?:[-_.]?[0-9].*)?$/i.test(p))
@@ -445,6 +480,7 @@
    chapter=route
    linkedNext=location.origin?nextRoute(document,chapter):undefined
    api.runtime.sendMessage({kind:"chapter",chapter,options,next:linkedNext}).catch(()=>{})
+   window.addEventListener('online',retryNow)
    heartbeat=setInterval(pulse,450)
    const generation=epoch
    observer=new IntersectionObserver(entries=>{
@@ -467,6 +503,7 @@
    scan()
  }
  function resume(){
+   if(aheadOffline){aheadOffline=false;preview=null}
    for(const item of items.values())if(item.state==='offline'){item.state='';item.message=''}
    void pump()
  }

@@ -10,7 +10,7 @@ import {createRequire} from 'node:module'
 import assert from 'node:assert/strict'
 import {setTimeout as wait} from 'node:timers/promises'
 const {createCanvas}=createRequire(path.resolve('package.json'))('@napi-rs/canvas')
-let port
+let port,fault,previews
 const posts=[],id='nmkahgofdjnfpdebbegneonmjanbjfdd'
 const n=14
 const server=http.createServer(async(req,res)=>{
@@ -20,6 +20,7 @@ const server=http.createServer(async(req,res)=>{
  if(p==='/api/overlay/info')return json({api:1,version:'test',limits:{}})
  if(p==='/api/overlay'){
   if(u.searchParams.has('touch'))return json({})
+  if(fault==='desktop'&&u.searchParams.get('ordinal')==='4'){fault='';req.socket.destroy();return}
   posts.push([u.searchParams.get('mode'),u.searchParams.get('ordinal')])
   const chunks=[];for await(const data of req)chunks.push(data)
   await wait(25)
@@ -30,10 +31,14 @@ const server=http.createServer(async(req,res)=>{
   g.fillStyle='white';g.fillRect(0,0,450,650);g.fillStyle='black';g.font='34px Arial';g.fillText(p,40,100)
   res.setHeader('content-type','image/png');res.end(c.toBuffer('image/png'));return
  }
- const k=Number(p.split('/').pop())
+ const named=p.match(/-chapter-(\d+)\.html$/)
+ const k=Number(named?.[1]||p.split('/').pop())
+ if(k&&req.headers['sec-fetch-dest']==='empty')previews.push(k)
+ if(named&&k===2&&fault==='html'){fault='';res.writeHead(503);res.end();return}
+ const next=named?'/books/another-title-chapter-'+(k+1)+'.html':'/series/book/chapter/'+(k+1)
  res.setHeader('content-type','text/html')
  if(!k)return res.end('<title>Library</title>')
- res.end('<title>My Series Chapter '+k+'</title><style>img{display:block;width:450px;height:650px}</style><main>'+Array.from({length:n},(_,i)=>'<img loading="lazy" '+(i%2?'data-src':'src')+'="/image/'+k+'/'+i+'">').join('')+'</main><a href="/series/book/chapter/'+(k+1)+'">Next chapter</a><a href="/series/other/chapter/1">Other series</a>')
+ res.end('<title>My Series Chapter '+k+'</title><style>img{display:block;width:450px;height:650px}</style><main>'+Array.from({length:n},(_,i)=>'<img loading="lazy" '+(i%2?'data-src':'src')+'="/image/'+k+'/'+i+'">').join('')+'</main><a href="'+next+'">Next chapter</a><a href="/series/other/chapter/1">Other series</a>')
 })
 const browsers=process.argv.slice(2)
 assert(browsers.length,'Pass browser paths as arguments')
@@ -43,6 +48,7 @@ port=server.address().port
 const scratch=fs.mkdtempSync(path.join(tmpdir(),'reader-chapters-'))
 try{for(const brand of browsers){
  posts.length=0
+ previews=[]
  execFileSync(process.execPath,['extension/build.mjs',scratch])
  const dir=path.join(scratch,'chrome')
  fs.writeFileSync(dir+'/background.js',fs.readFileSync(dir+'/background.js','utf8').replaceAll(':47836',':'+port))
@@ -74,6 +80,7 @@ try{for(const brand of browsers){
  await tab.goto(base+2)
  await until(s=>s?.progressAhead?.startsWith('2 chapters'))
  assert.equal(posts.length,n*4)
+ assert.deepEqual(previews,[2,3,4])
  assert.equal((await keys()).length,n*3)
  assert.equal(await tab.locator('[data-raphael-overlay]').count(),n)
  await popup.uncheck('#ahead')
@@ -94,5 +101,38 @@ try{for(const brand of browsers){
  await tab.goto('http://127.0.0.1:'+port+'/library')
  await until(async()=>!(await keys()).length)
  console.log(brand,'passed',posts.length)
+ // A background chapter request can fail even while all visible pages are cached.
+ const html=base.replace('/series/book/chapter/','/books/another-title-chapter-')
+ const go=k=>tab.goto(html+k+'.html')
+ posts.length=0
+ await go(1)
+ await popup.reload()
+ await popup.waitForFunction(()=>document.querySelector('#series').value)
+ await popup.click('#start')
+ await until(s=>s?.ready===n)
+ assert(posts.every(([,ordinal])=>ordinal==='1'))
+ await popup.click('#settings')
+ fault='html'
+ await popup.check('#ahead')
+ await until(s=>s?.progressAhead?.startsWith('2 chapters'))
+ assert.equal(fault,'')
+ assert.deepEqual(posts.map(p=>p[1]),['1','2','3'].flatMap(x=>Array(n).fill(x)))
+ fault='desktop'
+ await go(2)
+ await until(s=>s?.progressAhead?.startsWith('2 chapters'))
+ assert.equal(fault,'')
+ assert.equal(posts.length,n*4)
+ await go(3)
+ await until(s=>s?.ready===n&&s.progressAhead?.startsWith('Chapter +2'))
+ await go(4)
+ await until(s=>s?.ready===n&&s.progressAhead?.startsWith('2 chapters'))
+ assert.equal(posts.filter(p=>p[1]==='4').length,n)
+ assert.equal((await keys()).length,3*n)
+ await go(3)
+ await until(s=>s?.ready===n&&s.progressAhead?.startsWith('2 chapters'))
+ assert.equal(posts.filter(p=>p[1]==='4').length,n)
+ assert.equal(posts.filter(p=>p[1]==='5').length,n)
+ assert.equal((await keys()).length,3*n)
+ console.log(brand,'interruption and chapter switches passed')
  }finally{await ctx.close()}
 }}finally{server.close();fs.rmSync(scratch,{recursive:true,force:true,maxRetries:4})}

@@ -27,10 +27,18 @@ const result=req=>new Promise((resolve,reject)=>{
 })
 // Pin the current chapter and its two successors in this tab only.
 const chapters=new Map()
+// A completed preview belongs to the same tab, image scope and translation
+// settings. Incomplete chapters must always resume from the page cache.
+const prepared=new Map()
 const planKey=tab=>'reading:'+tab
 async function selectChapter(tab,scopes){
  const keep=new Set(scopes)
  chapters.set(tab,keep)
+ const done=prepared.get(tab)
+ if(done){
+   for(const scope of done.keys())if(!keep.has(scope))done.delete(scope)
+   if(!done.size)prepared.delete(tab)
+ }
  const pages=await store()
  const cursor=pages.openKeyCursor(IDBKeyRange.bound([tab],[tab,[]]))
  cursor.onsuccess=()=>{
@@ -70,15 +78,21 @@ async function readPlan(tab){
  const key=planKey(tab)
  return (await api.storage.session.get(key))[key]
 }
+function settingsKey({series,mode,lettering,effects,limits}){
+ return JSON.stringify([series,mode,lettering,effects,Object.entries(limits||{}).sort()])
+}
 async function configure(msg,sender,session){
  const tab=sender.tab.id,origin=new URL(sender.url||sender.tab.url).origin
  const previous=await readPlan(tab)
  const routes=[msg.chapter||'']
+ let visited=[]
  if(previous?.origin===origin&&msg.options?.ahead&&previous.options.series===msg.options.series){
    const index=previous.routes.indexOf(routes[0])
    if(index>=0)routes.push(...previous.routes.slice(index+1))
+   else if(msg.next===previous.routes[0])routes.push(...previous.routes.slice(0,2))
+   visited=[...new Set([previous.routes[0],...previous.visited||[]])].slice(0,64)
  }
- const plan={origin,routes,options:msg.options,next:msg.next}
+ const plan={origin,routes,options:msg.options,next:msg.next,visited}
  if(sessions.get(tab)!==session)return
  if(msg.options)await api.storage.session.set({[planKey(tab)]:plan})
  return pin(tab,session,plan)
@@ -101,11 +115,23 @@ async function extend(msg,sender){
  // the reader identifies a different successor.
  if(routes.every((r,i)=>plan.routes[i]===r)){
    if(!session.plan)await pin(tab,session,plan)
-   return {ok:true}
+ }else{
+   const next={...plan,routes}
+   await api.storage.session.set({[planKey(tab)]:next})
+   await pin(tab,session,next)
  }
- const next={...plan,routes}
- await api.storage.session.set({[planKey(tab)]:next})
- await pin(tab,session,next)
+ if(sessions.get(tab)!==session)return {cancelled:true}
+ const scope=session.scopes[routes.length-1]
+ const config=(await api.storage.session.get('config')).config
+ if(!config||sessions.get(tab)!==session)return {cancelled:true}
+ const signature=JSON.stringify([settingsKey(plan.options),config.version])
+ if(msg.complete){
+   if(!prepared.has(tab))prepared.set(tab,new Map())
+   prepared.get(tab).set(scope,{signature,next:msg.next})
+ }else{
+   const done=prepared.get(tab)?.get(scope)
+   if(done?.signature===signature)return {ok:true,complete:true,next:done.next}
+ }
  return {ok:true}
 }
 function routeOf(url){
@@ -116,7 +142,7 @@ async function restore(tab,url){
  if(!plan)return
  if(!url)return forget(tab)
  const u=new URL(url),route=routeOf(u)
- if(plan.origin!==u.origin||(!plan.routes.includes(route)&&route!==plan.next))return forget(tab)
+ if(plan.origin!==u.origin||(!plan.routes.includes(route)&&route!==plan.next&&!plan.visited?.includes(route)))return forget(tab)
  if(plan.paused)return
  const status=await api.tabs.sendMessage(tab,{action:'status'}).catch(()=>null)
  if(status?.enabled)return
@@ -146,6 +172,7 @@ async function localConfig(){
    const config={link,local:true,version:info.version,limits:info.limits}
    if(!(await api.storage.local.get('autoLocal')).autoLocal)throw Error('Disconnected.')
    await api.storage.session.set({config})
+   for(const session of sessions.values())session.offline=false
    return info
  }catch{throw Error('Open Raphael Sensei 1.0.1 or later on this computer.')}
 }
@@ -239,8 +266,9 @@ async function submit(msg,sender,prior,admitted){
  const q=new URLSearchParams({mode,series,lettering,effects,chapter:scope,...limits,reader:await readerId(tab)})
  if(msg.chapter&&!sender.tab.incognito){
    q.set('archive',await archiveKey(sender,series))
-   const number=msg.chapter.match(/(?:^|\/)(?:chapter|ch)[/_.-]+(\d+(?:\.\d+)?)(?=\/|[?#]|$)/i)
-   if(number)q.set('ordinal',number[1])
+   const url=new URL(msg.chapter,sender.url||sender.tab.url)
+   const number=url.pathname.match(/(?:^|[/_.-])(?:chapter|ch)[/_.-]+(\d+(?:\.\d+)?)(?:\.html?)?\/?$/i)?.[1]??url.searchParams.get('chapter')??url.searchParams.get('ch')
+   if(/^\d+(?:\.\d+)?$/.test(number))q.set('ordinal',number)
  }
  if(admitted){
    q.set('ticket','1')
@@ -276,13 +304,17 @@ async function submit(msg,sender,prior,admitted){
  }
  if(prior)await prior
  if(!active()||!chapters.get(tab)?.has(scope))throw Error('Chapter changed.')
+ // A dropped request cannot become a hole in the middle of the dialogue.
+ // Cache hits still work while the desktop reconnects.
+ if(session.offline)return {offline:true}
+ const offline=()=>{session.offline=true;return {offline:true}}
  if(pending.has(token))admitted?.()
  else{
    pending.set(token,(async()=>{
      let r
      try{r=await request(config.link,'?'+q,blob)}
      catch(e){
-       if(config.local&&e.name==='TypeError')return {offline:true}
+       if(config.local&&['TypeError','TimeoutError'].includes(e.name))return offline()
        if(!config.local||!e.expired)throw e
        await localConfig()
        const current=(await api.storage.session.get('config')).config
@@ -303,7 +335,7 @@ async function submit(msg,sender,prior,admitted){
        }
        if(!active())return {cancelled:true}
      }catch(e){
-       if(config.local&&(e.expired||e.name==='TypeError'))return {offline:true}
+       if(config.local&&(e.expired||['TypeError','TimeoutError'].includes(e.name)))return offline()
        throw e
      }
      if(r.headers.get('content-type')==='application/json'){
@@ -313,12 +345,13 @@ async function submit(msg,sender,prior,admitted){
      }
      const output=await r.blob()
      if(active())await remember(key,{image:output})
-     if(msg.ahead)return {stored:true}
-     const image=await encode(output)
-     return {image,ms:Number(r.headers.get('X-Translation-Ms')),queued:Number(r.headers.get('X-Queue-Ms'))}
+     return {output,ms:Number(r.headers.get('X-Translation-Ms')),queued:Number(r.headers.get('X-Queue-Ms'))}
    })().finally(()=>pending.delete(token)))
  }
- return pending.get(token)
+ const reply=await pending.get(token)
+ if(!reply.output)return reply
+ if(msg.ahead)return {stored:true}
+ return {image:await encode(reply.output),ms:reply.ms,queued:reply.queued}
 }
 async function handle(msg,sender){
  if(sender.tab&&msg.kind==='leave'){await forget(sender.tab.id);return {ok:true}}
@@ -333,7 +366,11 @@ async function handle(msg,sender){
        await selectChapter(tab,[await scopeFor(plan.origin,msg.chapter)])
      }else await forget(tab)
    }else{
-     retire(tab)
+     // Navigation within the prepared window can promote an in-flight
+     // preview to a visible page. Share that work until its result is saved.
+     const plan=sessions.get(tab)?.plan
+     if(!plan?.options?.ahead||!msg.options?.ahead||plan.origin!==new URL(sender.url||sender.tab.url).origin||
+       !plan.routes.includes(msg.chapter)||settingsKey(plan.options)!==settingsKey(msg.options))retire(tab)
      const session=currentSession(tab)
      session.ready=configure(msg,sender,session)
      await session.ready
@@ -354,7 +391,7 @@ async function handle(msg,sender){
    await api.storage.session.set({config:{link:msg.link,version:info.version,limits:info.limits}})
    return info
  }
- if(msg.kind==='clear'){await result((await store()).clear());return {ok:true}}
+ if(msg.kind==='clear'){prepared.clear();await result((await store()).clear());return {ok:true}}
 }
 api.runtime.onMessage.addListener((msg,sender,reply)=>{
  handle(msg,sender).then(reply,e=>reply({error:e.message}))

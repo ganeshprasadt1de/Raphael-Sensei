@@ -1,7 +1,97 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {joinReadings,consensus,classifyColumns,staggeredColumns} from '../lib/reading-consensus.mjs'
+import {introductionReading,givenReadings} from '../lib/surnames.mjs'
+import {horizontalCaption} from '../lib/reading-consensus.mjs'
+import {createCanvas} from '@napi-rs/canvas'
+import {dialoguePunctuation,japanese,Translator} from '../lib/translator.mjs'
+test('numbered subtitles retain their own text and adjacent dialogue in one call',async()=>{
+ const tx=new Translator('',{instant:true,profile:'fast'})
+ const blocks=['第4話「海の向こう」','おはよう','第5章『Luna』'].map(jp=>({jp,w:300,h:32,ocrScore:.98}))
+ let calls=0
+ tx.ask=async(prompt,limit,count)=>{
+   calls++
+   assert.equal(count,5)
+   assert.match(prompt,/海の向こう/)
+   return JSON.stringify(['Episode 4','Across the sea','Morning!','Chapter 5','Moon'])
+ }
+ await tx.translate(blocks)
+ assert.equal(calls,1)
+ assert.deepEqual(blocks.map(b=>b.en),['Episode 4 · Across the sea','Morning!','Chapter 5 · Luna'])
+})
+test('long given names respect the series dictionary and kanji boundaries',()=>{
+ assert.deepEqual(givenReadings('ねえ龍之介見てよ！'),['龍之介 = Ryuunosuke'])
+ assert.deepEqual(givenReadings('ねえ龍之介見てよ！',{龍之介:'Ryu'}),[])
+ assert.deepEqual(givenReadings('東龍之介'),[])
+ assert.deepEqual(givenReadings('健太郎さん'),['健太郎 = Kentarou'])
+})
+test('horizontal captions need contrasting ink and a reliable clause',()=>{
+ const page=createCanvas(600,800),g=page.getContext('2d')
+ const b={x:100,y:100,w:220,h:20,extra:true,ocrScore:.96}
+ g.fillStyle='white';g.fillRect(0,0,600,800)
+ assert.equal(horizontalCaption(page,b),false)
+ g.fillStyle='black'
+ for(let x=100;x<320;x+=10)g.fillRect(x,100,4,20)
+ assert.equal(horizontalCaption(page,b),true)
+ const items=['新しい道が開きました。','ガタガタガタガタ！','新しい道が開きました。','新しい道が開きました。']
+   .map((jp,i)=>({...b,horizontalCaption:true,jp,truncated:i===2,ocrScore:i===3?.6:.96}))
+ classifyColumns(items)
+ assert.deepEqual(items.map(b=>b.extra),[false,true,true,true])
+})
+test('vertical calls require an uncertain glyph, dictionary evidence and agreement on the full line',async()=>{
+ for(const variant of ['agree','conflict','unknown','wrong position','approved','known','truncated']){
+   const jp=variant==='known'?'大国ーー！':'夫国ーー！'
+   const word=variant==='unknown'?'玉国':'大国'
+   const b={jp,x:60,y:40,w:32,h:160,ocrScore:.84,approved:variant==='approved',
+     ocrAlternatives:variant==='wrong position'?[['夫','国','園']]:[['','夫','天']]}
+   await consensus({width:480,height:640},[b],{ocr:async(_,q)=>{
+     assert(!['approved','known'].includes(variant))
+     assert.equal(q.length,3)
+     q.forEach((v,i)=>Object.assign(v,{ocrScore:.95,truncated:variant==='truncated'&&i===1,
+       jp:i===0?word+'ーー！':i===2&&variant==='conflict'?'小国':word}))
+   }},{consensus:4})
+   assert.equal(b.jp,variant==='agree'?'大国ーー！':jp)
+ }
+})
+test('English pauses do not suppress a whole bubble or conceal untranslated text',()=>{
+ assert.equal(dialoguePunctuation('Waitーーー what?'),'Wait… what?')
+ assert.equal(dialoguePunctuation('IーーI see'),'I… I see')
+ assert(japanese(dialoguePunctuation('Waitーーーカレー')))
+ assert(japanese(dialoguePunctuation('カレー')))
+})
+test('only identify unambiguous personal introductions outside the glossary',()=>{
+ assert.equal(introductionReading('田中太郎１６歳'),'田中太郎 = Tarou Tanaka')
+ assert.equal(introductionReading('田中太郎16歳',{太郎:'Taro'}),undefined)
+ assert.equal(introductionReading('田中太郎'),undefined)
+ assert.equal(introductionReading('東京駅16歳'),undefined)
+})
+test('independent column reads must confirm a valid conjugated verb',async()=>{
+ for(const [a,b,expected] of [['道をはしって','道をはしって','道をはしって'],['道をはしって','道をはぞって','道をはぞって'],['道をはぜって','道をはぜって','道をはぞって']]){
+   const end='目的地に着いた'
+   const block={x:45,y:40,w:50,h:175,jp:'道をはぞって'+end,ocrScore:.967}
+   await consensus({width:480,height:480},[block],{ocr:async(_,q)=>{
+     assert.equal(q.length,2)
+     Object.assign(q[0],read(a))
+     Object.assign(q[1],read(b))
+   }})
+   assert.equal(block.jp,expected+end)
+ }
+})
 const read=jp=>({jp,ocrScore:.99})
+test('compact captions require both margins and a decoder alternative',async()=>{
+ for(const [a,b,accept] of [['夜明前','夜明前',true],['夜明前','夜明後',false],['夜明後','夜明後',false]]){
+   const block={jp:'夜朋前',ocrScore:.89,ocrAlternatives:[['夜','朋','明']],x:40,y:40,w:64,h:71}
+   const approved={...block,approved:true}
+   await consensus({width:200,height:200},[block,approved],{ocr:async(_,q)=>{
+     assert.equal(q.length,2)
+     assert.notEqual(q[0].w,q[1].w)
+     Object.assign(q[0],read(a))
+     Object.assign(q[1],read(b))
+   }},{consensus:3})
+   assert.equal(block.jp,accept?'夜明前':'夜朋前')
+   assert.equal(approved.jp,'夜朋前')
+ }
+})
 test('overlap must be informative, unique and complete',()=>{
  const a=read('街を出てから長い旅が始まった')
  const b=read('長い旅が始まったそして春になった')

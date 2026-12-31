@@ -4,7 +4,7 @@ import {pageOCR} from './lib/headings.mjs'
 import {joinComplements} from './lib/lexicon.mjs'
 import {normalizeSurnames} from './lib/surnames.mjs'
 import {displayBands} from './lib/display.mjs'
-import {consensus,classifyColumns,staggeredColumns} from './lib/reading-consensus.mjs'
+import {consensus,classifyColumns,staggeredColumns,horizontalCaption} from './lib/reading-consensus.mjs'
 import {shelf} from './lib/shelf.mjs'
 import {exportChapters} from './lib/strips.mjs'
 import {cropReader,trackingWorkers,draftAllocation} from './lib/review-work.mjs'
@@ -170,7 +170,7 @@ async function prepare(files,deferStory=false,onSource,onText) {
   // Overlay books isolate translated dialogue by mode. The source reading
   // is independent of that dialogue and keyed by pixels, assets and options.
   const readingFolder=overlay&&!edit?library:story.where
-  const store=!arg.benchmark&&cache(readingFolder,'ocr',[id,'offset-v2',grouping,story.edits.has(id),version,opts.vision,opts.gpuOCR,opts.threshold,opts.instant?'captions':opts.effects,opts.adapter],['comic-text-detector.onnx','encoder_model.onnx','decoder_model.onnx','vocab.txt'].map(f=>'models/'+f));
+  const store=!arg.benchmark&&cache(readingFolder,'ocr',[id,'offset-v2',grouping,story.edits.has(id),version,opts.vision,opts.gpuOCR,opts.threshold,opts.instant?'captions-v2':opts.effects,opts.adapter],['comic-text-detector.onnx','encoder_model.onnx','decoder_model.onnx','vocab.txt'].map(f=>'models/'+f));
   let det=store&&store.get();
   if(det?.columnBounds===true&&det.blocks.some(b=>b.staggered))det=null
   const cached=!!det
@@ -188,7 +188,12 @@ async function prepare(files,deferStory=false,onSource,onText) {
     if(vision.prefetchOCR&&tx instanceof Translator&&!tx.loading)tx.open().catch(()=>{})
     det=await vision.detect(page);times.detect=seconds(t);t=performance.now();
     det.blocks=joinFragments(det.blocks,page)
-    if(opts.instant)det.blocks=det.blocks.filter(b=>!b.extra||b.h>=3*b.w&&b.h>=page.height*.12)
+    if(opts.instant)det.blocks=det.blocks.filter(b=>{
+      if(!b.extra||b.h>=3*b.w&&b.h>=page.height*.12)return true
+      if(!horizontalCaption(page,b))return false
+      b.horizontalCaption=true
+      return true
+    })
     det.blocks=det.blocks.flatMap(b=>version===2&&grouping===2?splitBalloons(b,det,columnSplit):columnSplit(b,det,true));
     if(version===2&&grouping===2)det.blocks=verticalEffects(det.blocks,page,det);
     if(det.blocks.some(b=>!b.extra))onText?.()
@@ -213,7 +218,7 @@ async function prepare(files,deferStory=false,onSource,onText) {
     }
   }
   let refined=false
-  if(!edit&&version===2&&det.consensus!==3){
+  if(!edit&&version===2&&det.consensus!==5){
     const stamp=performance.now()
     checkReader()
     refined=await consensus(page,det.blocks,vision,det)
@@ -230,7 +235,7 @@ async function prepare(files,deferStory=false,onSource,onText) {
     t=performance.now()
     const bytes=Buffer.allocUnsafe(det.seg.length)
     for(let i=0;i<bytes.length;i++)bytes[i]=det.seg[i]>.39?2:det.seg[i]>.18?1:0
-    store.put({...det,columnBounds:2,consensus:3,seg:bytes.toString('base64')})
+    store.put({...det,columnBounds:2,consensus:5,seg:bytes.toString('base64')})
     times.cacheWrite=seconds(t)
   }
   if(!edit&&version===2){
