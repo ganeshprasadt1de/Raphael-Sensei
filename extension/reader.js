@@ -3,6 +3,24 @@
  globalThis.raphaelReader=true
  const api=globalThis.browser||chrome
  const items=new Map()
+ const paused=()=>document.hidden&&options?.background===false
+ function visibility(){
+   if(!options)return
+   if(document.hidden){began=finishSince=0;savePosition()}
+   if(paused())return
+   queued=false
+   scan()
+   pulse()
+ }
+ api.storage.onChanged.addListener((changes,area)=>{
+   const prefs=changes.prefs?.newValue
+   if(area!=='local'||!options||!prefs)return
+   options.background=prefs.background!==false
+   options.track=prefs.track!==false
+   if(!options.track)resetReading()
+   else if(!loaded)void loadPosition().catch(()=>{})
+   visibility()
+ })
  let options,epoch=0,running=0,original=false,observer,mutation,frame,queued=false,grant=''
  const key=node=>node.currentSrc||node.src||node.width+'x'+node.height
  let heartbeat,route,chapter,scrollFrame,reconnecting=false,checkAt=0
@@ -58,10 +76,90 @@
    item.state=stamp?'':'waiting'
    item.message=''
  }
+ // A bookmark stores a contiguous reading position in page units. It is
+ // independent of image cache eviction, zoom, window height and mode.
+ let finishSince=0,began=0,moved=false,reported=false,retryRead=0
+ let bookmark='',through=0,startedAt=0,resumeAt=0,savedAt=0,dirty=false,loaded=false
+ function savePosition(){
+   if(!dirty||!bookmark||reported||!options?.series||!moved)return
+   dirty=false;savedAt=performance.now()
+   api.storage.local.set({[bookmark]:{through,time:Date.now()}}).catch(()=>{})
+ }
+ function resetReading(){
+   bookmark='';through=startedAt=resumeAt=savedAt=0;dirty=loaded=false
+   finishSince=began=retryRead=0;moved=reported=false
+ }
+ async function loadPosition(){
+   const turn=epoch
+   const response=await api.runtime.sendMessage({kind:'bookmark',chapter,series:options.series})
+   if(turn!==epoch||!options||options.track===false||!response?.key)return
+   const value=(await api.storage.local.get(response.key))[response.key]
+   if(turn!==epoch||!options||options.track===false)return
+   bookmark=response.key
+   if(Number.isFinite(value?.through)&&value.through>0)startedAt=resumeAt=through=value.through
+   loaded=true
+   observeReading()
+ }
+ function readingInput(e){
+   if(!e.isTrusted||document.hidden||!options||options.track===false)return
+   if(e.type==='keydown'&&!['PageDown','PageUp','ArrowDown','ArrowUp',' ','End','Home'].includes(e.key))return
+   if(e.type==='pointerdown'&&e.clientX<document.documentElement.clientWidth)return
+   moved=true
+ }
+ function pagesInOrder(){
+   const pages=[]
+   for(const node of items.keys()){
+     if(!node.isConnected)continue
+     const r=node.getBoundingClientRect()
+     if(r.height&&r.width&&r.right>0&&r.left<innerWidth)pages.push({node,r})
+   }
+   return pages.sort((a,b)=>a.r.top-b.r.top||a.r.left-b.r.left)
+ }
+ function resumePage(){
+   if(!resumeAt)return
+   const pages=pagesInOrder(),i=Math.max(0,Math.ceil(resumeAt)-1)
+   if(!pages[i])return
+   const {node,r}=pages[i]
+   node.scrollIntoView({block:'start',behavior:'instant'})
+   window.scrollBy({top:Math.max(0,(resumeAt-i)*r.height-innerHeight*.65),behavior:'instant'})
+   resumeAt=0
+ }
+ function observeReading(){
+   if(!loaded||reported||!options||options.track===false||document.hidden||!items.size||currentRoute()!==route)return
+   const pages=pagesInOrder(),count=pages.length
+   if(!count)return
+   const now=performance.now()
+   if(!began)began=now
+   const before=through
+   for(let i=Math.floor(through);i<count;i++){
+     const {r}=pages[i]
+     const from=Math.max(0,-r.top/r.height)
+     if(r.top>=innerHeight||r.bottom<=0||i+from>through+.08)break
+     through=Math.max(through,i+Math.min(1,(innerHeight-r.top)/r.height))
+   }
+   if(through>before&&moved){dirty=true;resumeAt=0}
+   if(dirty&&now-savedAt>900)savePosition()
+   const last=pages.at(-1).r.bottom
+   if(through!==count||!moved||last>innerHeight+2||last<0||now-began<Math.max(2000,(count-startedAt)*300)){
+     finishSince=0;return
+   }
+   if(!finishSince)finishSince=now
+   if(now-finishSince<1000||now<retryRead)return
+   if([...document.images].some(img=>!img.closest(excluded)&&img.width>=280&&(!img.complete||!img.naturalWidth)))return
+   const turn=epoch,key=bookmark
+   reported=true
+   api.runtime.sendMessage({kind:'read',chapter}).then(r=>{
+     if(!r?.ok)throw Error()
+     return api.storage.local.remove(key)
+   }).catch(()=>{if(turn===epoch){reported=false;retryRead=performance.now()+10000}})
+ }
+
+ const inputs=['wheel','touchmove','keydown','pointerdown']
  function pulse(){
-   if(!options||document.hidden)return
+   if(!options||paused())return
    if(currentRoute()!==route){changeChapter();return}
 
+   if(!document.hidden)observeReading()
    if(!reconnecting&&performance.now()>=checkAt&&(aheadOffline||[...items.values()].some(i=>i.state==='offline'))){
      reconnecting=true
      const turn=epoch
@@ -77,6 +175,7 @@
    if(!scrollFrame)scrollFrame=requestAnimationFrame(()=>{
      scrollFrame=0
      if(!options)return
+     observeReading()
      for(const [node,item] of items){
        if(!item.near||item.state!=='waiting')continue
        const r=node.getBoundingClientRect()
@@ -155,11 +254,12 @@
    items.delete(node)
  }
  function scan(){
-   if(queued)return
+   if(queued||paused())return
    queued=true
-   requestAnimationFrame(()=>{
+   const schedule=document.hidden?queueMicrotask:requestAnimationFrame
+   schedule(()=>{
      queued=false
-     if(!options)return
+     if(!options||paused())return
      if(currentRoute()!==route){changeChapter();return}
      for(const [node,item] of items)if(!node.isConnected||key(node)!==item.src)remove(node,item)
      for(const node of document.querySelectorAll('img,canvas')){
@@ -175,6 +275,8 @@
        if(linkedNext){preview=null;progressAhead=''}
      }
      update()
+     if(document.hidden)void pump()
+     else observeReading()
    })
  }
  async function page(node){
@@ -273,6 +375,7 @@
    if(!next){progressAhead='No next chapter link found';return}
    try{
      while(next&&routes.length<2&&!routes.includes(next)&&next!==chapter&&active()){
+       if(paused()){preview=null;return}
        routes.push(next)
        const ack=await api.runtime.sendMessage({kind:'ahead',chapter,routes})
        if(!active()||!ack?.ok)return
@@ -303,7 +406,7 @@
          }catch{}
        }
        if(!sources.size)throw Error()
-       let completed=0,failed=0,index=0
+       let completed=0,failed=0,index=0,suspended=false
        const pending=[]
        const process=async(payload,position)=>{
            const reply=await api.runtime.sendMessage({kind:'page',chapter:next,ahead:true,options,position,...payload})
@@ -317,6 +420,7 @@
        for(const [src,{w,h}] of sources){
          if(pending.length>=3)await pending.shift()
          if(!active()||grant||aheadOffline)break
+         if(paused()){suspended=true;break}
          progressAhead='Chapter +'+routes.length+' · '+completed+' / '+sources.size+' processed'
          try{
            let payload
@@ -335,11 +439,17 @@
            }
            if(!active())return
            if(grant||aheadOffline)break
+           if(paused()){suspended=true;break}
            pending.push(process(payload,index++).catch(()=>{failed++}))
          }catch{failed++}
        }
        await Promise.all(pending)
        if(!active()||grant||aheadOffline)return
+       if(suspended){
+         preview=null
+         if(!paused())void pump()
+         return
+       }
        if(failed||!completed){retry('Ahead '+routes.length+' incomplete');return}
        next=nextRoute(doc,next)
        const saved=await api.runtime.sendMessage({kind:'ahead',chapter,routes,complete:true,next})
@@ -374,7 +484,7 @@
  }
  let capturing=false
  async function pump(){
-   if(!options||capturing||grant)return
+   if(!options||capturing||grant||paused())return
    const capacity=options.mode==='quality'?4:options.mode==='instant'?3:1
    if(running>capacity)return
    const next=[...items].filter(([node,v])=>{
@@ -431,12 +541,17 @@
    finally{if(turn===epoch){running--;update();void pump()}}
  }
  function stop(){
+   savePosition()
+   window.removeEventListener('pagehide',savePosition)
    options=null;epoch++;running=0;capturing=false;original=false;grant=''
    preview?.abort();preview=null;aheadOffline=false;progressAhead=''
    if(retryTimer)clearTimeout(retryTimer)
    retryTimer=null;retries=0
    window.removeEventListener('online',retryNow)
    clearInterval(heartbeat)
+   for(const type of inputs)window.removeEventListener(type,readingInput,true)
+   document.removeEventListener('visibilitychange',visibility)
+   resetReading()
    cancelAnimationFrame(scrollFrame);scrollFrame=0
    mutation?.disconnect();observer?.disconnect()
    for(const [node,item] of items)remove(node,item)
@@ -481,6 +596,10 @@
    linkedNext=location.origin?nextRoute(document,chapter):undefined
    api.runtime.sendMessage({kind:"chapter",chapter,options,next:linkedNext}).catch(()=>{})
    window.addEventListener('online',retryNow)
+   for(const type of inputs)window.addEventListener(type,readingInput,{capture:true,passive:true})
+   document.addEventListener('visibilitychange',visibility)
+   window.addEventListener('pagehide',savePosition)
+   if(options.track!==false)void loadPosition().catch(()=>{})
    heartbeat=setInterval(pulse,450)
    const generation=epoch
    observer=new IntersectionObserver(entries=>{
@@ -512,11 +631,12 @@
    if(m.action==='restore'&&!options&&currentRoute()===m.route)start(m.options)
    if(m.action==='start')start(m.options)
    if(m.action==='stop'){stop();api.runtime.sendMessage({kind:'stop',chapter}).catch(()=>{})}
+   if(m.action==='resume')resumePage()
    if(m.action==='original'){original=!original;update()}
    const title=seriesTitle()
    const pages=[...items.values()]
    const empty=pages.filter(i=>i.state==='empty').length
    const failed=pages.filter(i=>i.state==='error').length
-   reply({empty,failed,enabled:!!options,original,status:visibleStatus(),progressAhead,grant,ready:[...items.values()].filter(i=>i.done).length,count:items.size,title,options})
+   reply({resume:resumeAt?Math.ceil(resumeAt):0,empty,failed,enabled:!!options,original,status:visibleStatus(),progressAhead,grant,ready:[...items.values()].filter(i=>i.done).length,count:items.size,title,options})
  })
 })()

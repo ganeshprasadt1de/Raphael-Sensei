@@ -84,6 +84,8 @@ function settingsKey({series,mode,lettering,effects,limits}){
 async function configure(msg,sender,session){
  const tab=sender.tab.id,origin=new URL(sender.url||sender.tab.url).origin
  const previous=await readPlan(tab)
+ const {prefs}=await api.storage.local.get('prefs')
+ if(prefs&&msg.options)Object.assign(msg.options,{background:prefs.background!==false,track:prefs.track!==false})
  const routes=[msg.chapter||'']
  let visited=[]
  if(previous?.origin===origin&&msg.options?.ahead&&previous.options.series===msg.options.series){
@@ -144,6 +146,8 @@ async function restore(tab,url){
  const u=new URL(url),route=routeOf(u)
  if(plan.origin!==u.origin||(!plan.routes.includes(route)&&route!==plan.next&&!plan.visited?.includes(route)))return forget(tab)
  if(plan.paused)return
+ const {prefs}=await api.storage.local.get('prefs')
+ if(prefs)Object.assign(plan.options,{background:prefs.background!==false,track:prefs.track!==false})
  const status=await api.tabs.sendMessage(tab,{action:'status'}).catch(()=>null)
  if(status?.enabled)return
  await api.scripting.executeScript({target:{tabId:tab},files:['reader.js']})
@@ -267,7 +271,7 @@ async function submit(msg,sender,prior,admitted){
  if(msg.chapter&&!sender.tab.incognito){
    q.set('archive',await archiveKey(sender,series))
    const url=new URL(msg.chapter,sender.url||sender.tab.url)
-   const number=url.pathname.match(/(?:^|[/_.-])(?:chapter|ch)[/_.-]+(\d+(?:\.\d+)?)(?:\.html?)?\/?$/i)?.[1]??url.searchParams.get('chapter')??url.searchParams.get('ch')
+   const number=chapterNumber(url)
    if(/^\d+(?:\.\d+)?$/.test(number))q.set('ordinal',number)
  }
  if(admitted){
@@ -353,7 +357,31 @@ async function submit(msg,sender,prior,admitted){
  if(msg.ahead)return {stored:true}
  return {image:await encode(reply.output),ms:reply.ms,queued:reply.queued}
 }
+function chapterNumber(url){
+ return url.pathname.match(/(?:^|[/_.-])(?:chapter|ch)[/_.-]+(\d+(?:\.\d+)?)(?:\.html?)?\/?$/i)?.[1]??url.searchParams.get('chapter')??url.searchParams.get('ch')
+}
 async function handle(msg,sender){
+ if(sender.tab&&msg.kind==='bookmark'){
+   const url=new URL(sender.url||sender.tab.url)
+   if(sender.tab.incognito||!chapterNumber(url)||routeOf(url)!==msg.chapter||!msg.series)return {}
+   const key='position:'+await scopeFor(url.origin,JSON.stringify([msg.series,chapterNumber(url),url.pathname]))
+   const data=await api.storage.local.get(null)
+   const old=Object.keys(data).filter(k=>k.startsWith('position:')&&k!==key)
+     .sort((a,b)=>data[b].time-data[a].time).slice(99)
+   if(old.length)await api.storage.local.remove(old)
+   return {key}
+ }
+ if(sender.tab&&msg.kind==='read'){
+   const url=new URL(sender.url||sender.tab.url)
+   const chapter=chapterNumber(url)
+   const plan=await readPlan(sender.tab.id)
+   const {prefs}=await api.storage.local.get('prefs')
+   if(sender.tab.incognito||prefs?.track===false||!plan||plan.paused||plan.origin!==url.origin||
+      plan.routes[0]!==msg.chapter||routeOf(url)!==msg.chapter||!chapter||!plan.options.series)return {ok:true}
+   const {config}=await api.storage.session.get('config')
+   await request(config.link,'/read',JSON.stringify({series:plan.options.series,chapter,site:url.hostname}))
+   return {ok:true}
+ }
  if(sender.tab&&msg.kind==='leave'){await forget(sender.tab.id);return {ok:true}}
  if(sender.tab&&msg.kind==='ahead')return extend(msg,sender)
  if(sender.tab&&(msg.kind==='chapter'||msg.kind==='stop')){

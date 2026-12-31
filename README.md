@@ -19,6 +19,10 @@ For the first upgrade from an older build, open the extension once after the des
 
 The extension sends detected chapter images and canvases to your paired computer. Visible pages go first. It can select other large images, so enable it only on reader tabs you trust. AniList receives the series title when web search is enabled.
 
+Open **Extension library** in the Windows app to see the last chapter you finished for each series. Scroll through the chapter to the end. Use **Resume** in the extension to continue from your saved page. You can turn off reading history in extension Settings.
+
+Translation continues when you switch tabs. Turn off **Keep translating in background tabs** in extension Settings to save resources.
+
 Enable **Translate two chapters ahead** in extension Settings to prepare upcoming chapters after the current one. The reader follows chapter links on the same site. Pages that appear only after scrolling or running site scripts may require opening the chapter first.
 
 Refreshing the same tab reuses cached translations when site access is available. The tab keeps the current chapter and up to two upcoming chapters. Leaving the chapter drops its old pages. Choose **Clear cache** to remove cached images.

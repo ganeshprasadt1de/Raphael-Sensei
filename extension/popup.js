@@ -21,6 +21,8 @@ const act=fn=>async event=>{try{await fn(event)}catch(e){say(e.message)}}
 const tell=(action,options)=>api.tabs.sendMessage(tab.id,{action,options})
 function show(r){
  $('start').setAttribute('aria-checked',String(r.enabled))
+ $('resume').hidden=!r.enabled||!r.resume
+ if(r.resume)$('resume').textContent='Resume page '+r.resume
  $('original').disabled=!r.enabled
  $('original').textContent=r.original?'Show English':'Show original'
  grant=r.grant
@@ -38,7 +40,7 @@ function limits(){
  return values
 }
 function preferences(){
- return {ahead:$('ahead').checked,lettering:$('font').value,effects:$('effects').checked?'on':'off',limits:limits(),mode:mode()}
+ return {background:$('background').checked,track:$('track').checked,ahead:$('ahead').checked,lettering:$('font').value,effects:$('effects').checked?'on':'off',limits:limits(),mode:mode()}
 }
 function save(){return api.storage.local.set({prefs:preferences()})}
 const supportsLocal=!!api.runtime.getManifest().key
@@ -105,6 +107,7 @@ $('start').onclick=act(async()=>{
    say('Original pages restored.')
  }else await start()
 })
+$('resume').onclick=act(async()=>show(await tell('resume')))
 $('original').onclick=act(async()=>show(await tell('original')))
 $('disconnect').onclick=act(async()=>{
  await api.storage.local.set({autoLocal:false})
@@ -123,6 +126,7 @@ for(const [k,v] of Object.entries(labels)){
 }
 document.addEventListener('change',act(async e=>{
  if(e.target.id==='local')return
+ if(['track','background'].includes(e.target.id))return save()
  hint()
  if(e.target.id!=='link'&&$('start').getAttribute('aria-checked')==='true'){
    const series=$('series').value.trim()
@@ -156,6 +160,8 @@ act(async()=>{
    setInterval(()=>{if(!$('tools').hidden)tell('status').then(show,()=>{})},750)
  }catch{say('Open a manga website to translate pages.')}
  if(prefs){
+   $('background').checked=prefs.background!==false
+   $('track').checked=prefs.track!==false
    $('ahead').checked=!!prefs.ahead
    $('font').value=prefs.lettering;$('effects').checked=prefs.effects==='on'
    for(const [k,v] of Object.entries(prefs.limits))$(k).value=v

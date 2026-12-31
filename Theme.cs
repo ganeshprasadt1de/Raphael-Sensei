@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -165,7 +165,80 @@ partial class Shelf {
         portrait.Paint+=PaintArt;
         var prev=Arrow("‹","Previous artwork",-1);var next=Arrow("›","Next artwork",1);
         prev.Visible=next.Visible=portraits.Length>1;
-        var head=Caption("My library",23);head.Font=new Font("Segoe UI",30,FontStyle.Bold,GraphicsUnit.Pixel);
+        var head=ActionButton("My library");
+        var web=ActionButton("Extension library");
+        var history=new Panel{Visible=false};
+        var search=new TextBox{AccessibleName="Search series",Font=Font};
+        var find=Caption("Search",10);
+        var remove=ActionButton("Remove");
+        var copy=ActionButton("Copy title");
+        var rows=new ListBox{IntegralHeight=false,BorderStyle=BorderStyle.None,DrawMode=DrawMode.OwnerDrawFixed,ItemHeight=82,AccessibleName="Completed chapters"};
+        var hint=Caption("",10);
+        var blank=new Label{TextAlign=ContentAlignment.MiddleCenter};
+        history.Controls.AddRange(new Control[]{search,find,remove,copy,rows,hint,blank});
+        var folder=Path.Combine(root,"runtime","extension-library");
+        var entries=new List<Dictionary<string,string>>();
+        var stamp=DateTime.MinValue;
+        Func<Dictionary<string,string>> choice=()=>rows.SelectedItem as Dictionary<string,string>;
+        Action filter=()=>{
+            var selected=choice();
+            rows.BeginUpdate();rows.Items.Clear();
+            foreach(var entry in entries)if((entry["series"]+" "+entry["site"]).IndexOf(search.Text.Trim(),StringComparison.OrdinalIgnoreCase)>=0){
+                int rowIndex=rows.Items.Add(entry);
+                if(selected!=null&&selected["file"]==entry["file"])rows.SelectedIndex=rowIndex;
+            }
+            if(rows.SelectedIndex<0&&rows.Items.Count>0)rows.SelectedIndex=0;
+            rows.EndUpdate();
+            copy.Enabled=remove.Enabled=rows.Items.Count>0;
+            blank.Visible=rows.Items.Count==0;
+            blank.Text=entries.Count>0?"No matching series.":"Turn on Translate tab in your browser.\nRead a chapter from start to finish to save it here.";
+            hint.Text=rows.Items.Count+" series   ·   Most recently read first";
+        };
+        Action reloadHistory=()=>{
+            entries.Clear();
+            if(Directory.Exists(folder)){
+                stamp=Directory.GetLastWriteTimeUtc(folder);
+                foreach(var file in Directory.GetFiles(folder,"*.json")){
+                    try{
+                        var row=json.Deserialize<Dictionary<string,string>>(File.ReadAllText(file));
+                        if(row==null||!new[]{"series","site","chapter","highest","readAt"}.All(k=>row.ContainsKey(k)))continue;
+                        row["file"]=file;
+                        entries.Add(row);
+                    }catch(IOException){stamp=DateTime.MinValue;}
+                    catch(ArgumentException){}
+                    catch(InvalidOperationException){}
+                }
+            }
+            entries.Sort((a,b)=>String.CompareOrdinal(b["readAt"],a["readAt"]));
+            filter();
+        };
+        var bold=new Font("Segoe UI",16,FontStyle.Bold,GraphicsUnit.Pixel);
+        rows.DrawItem+=(s,e)=>{
+            if(e.Index<0||e.Index>=rows.Items.Count)return;
+            var entry=(Dictionary<string,string>)rows.Items[e.Index];
+            var r=e.Bounds;
+            bool selected=(e.State&DrawItemState.Selected)!=0;
+            using(var bg=new SolidBrush(selected?pale:surface))e.Graphics.FillRectangle(bg,r);
+            DateTime date;
+            var when=DateTime.TryParse(entry["readAt"],out date)?date.ToLocalTime().ToString("dd MMM yyyy, HH:mm"):"";
+            var flags=TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine;
+            TextRenderer.DrawText(e.Graphics,entry["series"],bold,new Rectangle(12,r.Top+10,r.Width-24,24),ink,flags);
+            var info="Chapter "+entry["chapter"]+(entry["chapter"]==entry["highest"]?"":"   ·   Furthest "+entry["highest"]);
+            TextRenderer.DrawText(e.Graphics,info,Font,new Rectangle(12,r.Top+36,r.Width-24,22),ink,flags);
+            TextRenderer.DrawText(e.Graphics,entry["site"]+"   ·   "+when,Font,new Rectangle(12,r.Top+56,r.Width-24,22),muted,flags);
+            using(var pen=new Pen(edge))e.Graphics.DrawLine(pen,0,r.Bottom-1,r.Right,r.Bottom-1);
+        };
+        search.TextChanged+=(s,e)=>filter();
+        copy.Click+=(s,e)=>Safe(()=>{if(choice()!=null)Clipboard.SetText(choice()["series"]);});
+        remove.Click+=(s,e)=>Safe(()=>{
+            var row=choice();
+            if(row!=null&&MessageBox.Show(this,"Remove "+row["series"]+" from your reading history?","Extension library",MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes){
+                File.Delete(row["file"]);reloadHistory();
+            }
+        });
+        var watch=new Timer{Interval=1500};
+        watch.Tick+=(s,e)=>{if(history.Visible&&Directory.GetLastWriteTimeUtc(folder)!=stamp)Safe(reloadHistory);};
+        FormClosed+=(s,e)=>{watch.Dispose();bold.Dispose();};
         var series=Caption("Series",10);
         var chapter=Caption("Translated chapters",14);
         var style=Caption("Mode",10);
@@ -213,8 +286,10 @@ partial class Shelf {
             b.FlatAppearance.MouseOverBackColor=primary?Color.FromArgb(31,68,145):pale;
         }
         create.Text="+  New series";
-        Controls.AddRange(new Control[]{head,settingsButton,updates,editNames,create,series,style,titles,lettering,mode,drop,
-            input,run,chapter,phone,themeButton,sortButton,queueButton,refresh,chapters,empty,read,output,details,log,portrait});
+        var localLibrary=new Panel();
+        localLibrary.Controls.AddRange(new Control[]{settingsButton,updates,editNames,series,style,titles,lettering,mode,drop,
+            input,run,chapter,sortButton,queueButton,refresh,chapters,empty,read,output,details,log});
+        Controls.AddRange(new Control[]{head,web,create,phone,themeButton,history,localLibrary,portrait});
         dark=File.Exists(ThemeFile)&&File.ReadAllText(ThemeFile)=="dark";
         updateTheme=()=>{
             surface=dark?Color.FromArgb(32,44,66):Color.White;
@@ -233,8 +308,21 @@ partial class Shelf {
                 b.BackColor=primary?teal:surface;b.ForeColor=primary?Color.White:(dark?ink:teal);
                 b.FlatAppearance.BorderColor=primary?teal:edge;b.FlatAppearance.MouseOverBackColor=primary?Color.FromArgb(31,68,145):pale;
             }
+            history.BackColor=BackColor;rows.BackColor=search.BackColor=blank.BackColor=surface;
+            find.ForeColor=search.ForeColor=ink;hint.ForeColor=blank.ForeColor=muted;
+            foreach(var b in new[]{head,web,copy,remove}){
+                bool active=b==head&&!history.Visible||b==web&&history.Visible;
+                b.AutoSize=false;b.Padding=Padding.Empty;b.Cursor=Cursors.Hand;
+                b.Font=themeButton.Font;b.BackColor=active?teal:surface;b.ForeColor=active?Color.White:ink;
+                b.FlatAppearance.BorderColor=active?teal:edge;b.FlatAppearance.MouseOverBackColor=active?Color.FromArgb(31,68,145):pale;
+            }
             ShowEmptyState();Invalidate(true);
         };
+        web.Click+=(s,e)=>Safe(()=>{
+            localLibrary.Visible=false;history.Visible=true;create.Visible=false;
+            reloadHistory();watch.Start();updateTheme();search.Focus();
+        });
+        head.Click+=(s,e)=>{watch.Stop();history.Visible=false;localLibrary.Visible=true;create.Visible=true;updateTheme();};
         themeButton.Click+=(s,e)=>ToggleTheme();updateTheme();
         Action arrange=()=>{
             int w=ClientSize.Width,h=ClientSize.Height;
@@ -243,33 +331,42 @@ partial class Shelf {
             int pad=w<960?20:32,x=rail+pad,right=w-pad,span=right-x;
             portrait.SetBounds(0,0,rail,h);
             prev.SetBounds(rail-109,h-66,36,36);next.SetBounds(rail-65,h-66,36,36);
-            head.Location=new Point(x,13);create.SetBounds(right-137,18,137,36);
-            phone.SetBounds(right-251,18,106,36);themeButton.SetBounds(right-335,18,76,36);
-            settingsButton.SetBounds(right-380,56,96,26);
-            updates.SetBounds(right-276,56,155,26);
-            editNames.SetBounds(right-113,56,113,26);
-            series.Location=new Point(x,60);style.Location=new Point(x,210);
+            head.SetBounds(x,18,98,36);web.SetBounds(x+102,18,146,36);
+            create.SetBounds(right-115,18,115,36);
+            int navRight=right-(history.Visible?0:121);
+            phone.SetBounds(navRight-75,18,75,36);themeButton.SetBounds(navRight-145,18,64,36);
+            history.SetBounds(x,58,span,h-79);
+            find.Location=new Point(0,20);search.SetBounds(62,16,span-278,28);
+            copy.SetBounds(span-204,11,101,34);remove.SetBounds(span-96,11,96,34);
+            hint.Location=new Point(0,57);rows.SetBounds(0,86,span,history.Height-86);blank.Bounds=rows.Bounds;
+            localLibrary.SetBounds(x,56,span,h-56);
+            x=0;right=span;
+            settingsButton.SetBounds(right-380,0,96,26);
+            updates.SetBounds(right-276,0,155,26);
+            editNames.SetBounds(right-113,0,113,26);
+            series.Location=new Point(x,4);style.Location=new Point(x,154);
             titles.ColumnWidth=Math.Max(174,span/Math.Max(1,span/174));
-            titles.SetBounds(x,84,span,112);
-            mode.SetBounds(x+57,206,117,30);lettering.SetBounds(x+188,206,171,30);
-            drop.SetBounds(x,246,span,72);add.SetBounds(12,14,187,44);
+            titles.SetBounds(x,28,span,112);
+            mode.SetBounds(x+57,150,117,30);lettering.SetBounds(x+188,150,171,30);
+            drop.SetBounds(x,190,span,72);add.SetBounds(12,14,187,44);
             status.SetBounds(210,3,span-222,66);
-            run.SetBounds(right-170,202,170,36);
-            chapter.Location=new Point(x,337);sortButton.SetBounds(right-342,332,108,34);queueButton.SetBounds(right-226,332,118,34);refresh.SetBounds(right-100,332,100,34);
-            int footer=h-65-(log.Visible?Math.Max(0,Math.Min(92,h-555)):0);
-            chapters.SetBounds(x,379,span,Math.Max(82,footer-394));empty.Bounds=chapters.Bounds;
+            run.SetBounds(right-170,146,170,36);
+            chapter.Location=new Point(x,281);sortButton.SetBounds(right-342,276,108,34);queueButton.SetBounds(right-226,276,118,34);refresh.SetBounds(right-100,276,100,34);
+            int footer=h-121-(log.Visible?Math.Max(0,Math.Min(92,h-555)):0);
+            chapters.SetBounds(x,323,span,Math.Max(82,footer-338));empty.Bounds=chapters.Bounds;
             ShowEmptyState();
             read.SetBounds(x,footer,112,42);output.SetBounds(x+120,footer,139,42);input.SetBounds(x+267,footer,124,42);
             details.SetBounds(right-108,footer,108,42);
-            log.SetBounds(x,footer+52,span,Math.Max(25,h-footer-65));
+            log.SetBounds(x,footer+52,span,Math.Max(25,h-footer-121));
         };
+        history.VisibleChanged+=(s,e)=>arrange();
         details.Click+=(s,e)=>{log.Visible=!log.Visible;};
         log.VisibleChanged+=(s,e)=>{details.Text=log.Visible?"Hide log":"Activity";arrange();};
         log.TextChanged+=(s,e)=>{if(!busy&&log.TextLength>0)log.Visible=true;};
 
 
         ClientSizeChanged+=(s,e)=>arrange();
-        Shown+=(s,e)=>arrange();
+        Shown+=(s,e)=>{arrange();updateTheme();};
         FormClosed+=(s,e)=>{foreach(var t in tiles.Values)t.Dispose();ClearCovers();if(artwork!=null)artwork.Dispose();};
         ResumeLayout();arrange();
     }

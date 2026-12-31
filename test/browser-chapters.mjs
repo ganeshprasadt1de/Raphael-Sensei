@@ -2,22 +2,34 @@
 import {execFileSync} from 'node:child_process'
 import {tmpdir} from 'node:os'
 import {once} from 'node:events'
+// Playwright normally forces all tabs to stay visible. Let Chromium report real visibility.
+if(process.env.READER_ACTIVITY)registerHooks({load(url,ctx,next){
+ const result=next(url,ctx)
+ if(url.endsWith('/coreBundle.js')&&url.includes('playwright-core'))
+   result.source=result.source.toString().replace('"Emulation.setFocusEmulationEnabled", { enabled: true }','"Emulation.setFocusEmulationEnabled", { enabled: false }')
+ return result
+}})
 const {chromium}=createRequire(import.meta.url)('playwright-core')
 import fs from 'node:fs'
 import path from 'node:path'
 import http from 'node:http'
-import {createRequire} from 'node:module'
+import {createRequire,registerHooks} from 'node:module'
 import assert from 'node:assert/strict'
 import {setTimeout as wait} from 'node:timers/promises'
 const {createCanvas}=createRequire(path.resolve('package.json'))('@napi-rs/canvas')
 let port,fault,previews
 const posts=[],id='nmkahgofdjnfpdebbegneonmjanbjfdd'
+const reads=[]
 const n=14
 const server=http.createServer(async(req,res)=>{
  const u=new URL(req.url,'http://127.0.0.1:'+port),p=u.pathname
  const json=o=>{res.setHeader('content-type','application/json');res.end(JSON.stringify(o))}
  if(p==='/api/overlay/connect')return json({key:'a'.repeat(32)})
  if(p==='/api/overlay/info')return json({api:1,version:'test',limits:{}})
+ if(p==='/api/overlay/read'){
+  const chunks=[];for await(const data of req)chunks.push(data)
+  reads.push(JSON.parse(Buffer.concat(chunks)));return json({ok:true})
+ }
  if(p==='/api/overlay'){
   if(u.searchParams.has('touch'))return json({})
   if(fault==='desktop'&&u.searchParams.get('ordinal')==='4'){fault='';req.socket.destroy();return}
@@ -52,7 +64,7 @@ try{for(const brand of browsers){
  execFileSync(process.execPath,['extension/build.mjs',scratch])
  const dir=path.join(scratch,'chrome')
  fs.writeFileSync(dir+'/background.js',fs.readFileSync(dir+'/background.js','utf8').replaceAll(':47836',':'+port))
- const ctx=await chromium.launchPersistentContext('',{executablePath:brand,headless:true,args:['--disable-extensions-except='+dir,'--load-extension='+dir],viewport:{width:840,height:800}})
+ const ctx=await chromium.launchPersistentContext('',{executablePath:brand,headless:!process.env.READER_ACTIVITY,args:['--disable-extensions-except='+dir,'--load-extension='+dir],viewport:{width:840,height:800}})
  try{
  const sw=ctx.serviceWorkers()[0]||await ctx.waitForEvent('serviceworker',{timeout:12000})
  const popup=await ctx.newPage(), tab=await ctx.newPage(),base='http://127.0.0.1:'+port+'/series/book/chapter/'
@@ -61,12 +73,62 @@ try{for(const brand of browsers){
  const keys=()=>sw.evaluate(async()=>await result((await store()).getAllKeys()))
  await tab.goto(base+1)
  await popup.goto('chrome-extension://'+id+'/popup.html')
- await popup.waitForFunction(()=>document.querySelector('#series').value)
- await popup.check('#local')
- await popup.waitForFunction(()=>document.querySelector('#badge').textContent==='Local')
- await popup.click('#start')
+ await popup.waitForFunction(()=>document.querySelector('#series').value,null,{polling:100})
+ await popup.evaluate(()=>document.querySelector('#local').click())
+ await popup.waitForFunction(()=>document.querySelector('#badge').textContent==='Local',null,{polling:100})
+ await popup.evaluate(()=>document.querySelector('#start').click())
  await until(s=>s?.ready===n)
  assert.equal(posts.length,n)
+ if(process.env.READER_ACTIVITY){
+   reads.length=0
+   await (await ctx.newCDPSession(tab)).send('Emulation.setFocusEmulationEnabled',{enabled:false})
+   const other=await ctx.newPage()
+   await other.bringToFront()
+   assert(await tab.evaluate(()=>document.hidden),'A real hidden tab is required')
+   const append=i=>tab.evaluate(i=>{
+     const pic=new Image();pic.src='/image/1/'+i;document.querySelector('main').append(pic)
+   },i)
+   await append(n)
+   await wait(3300)
+   assert.equal(posts.length,n+1,'Hidden reader must process newly loaded artwork')
+   await tab.bringToFront()
+   await popup.evaluate(()=>document.querySelector('#settings').click())
+   if(process.env.READER_SHOTS){
+     await popup.bringToFront()
+     await popup.locator('body').screenshot({path:path.join(process.env.READER_SHOTS,'settings.png')})
+     await tab.bringToFront()
+   }
+   await popup.evaluate(()=>document.querySelector('#background').click())
+   await other.bringToFront()
+   await append(n+1)
+   await wait(2200)
+   assert.equal(posts.length,n+1,'Resource saver must pause hidden work')
+   await tab.bringToFront()
+   await until(s=>s?.ready===n+2)
+   await tab.mouse.move(150,160)
+   await tab.mouse.wheel(0,20000)
+   await wait(1700)
+   assert.equal(reads.length,0,'Jump to end')
+   await tab.mouse.wheel(0,-20000)
+   await wait(600)
+   for(let i=0;i<8;i++){await tab.mouse.wheel(0,575);await wait(320)}
+   await wait(1200)
+   assert.equal(reads.length,0,'Half a chapter is not complete')
+   await tab.reload()
+   await append(n);await append(n+1)
+   await until(s=>s?.ready===n+2&&s.resume>=8)
+   await tab.evaluate(()=>scrollTo(0,0))
+   await popup.evaluate(()=>document.querySelector('#resume').click())
+   await wait(400)
+   assert(await tab.evaluate(()=>scrollY>3500),'Resume must restore the reading position')
+   for(let i=0;i<11;i++){await tab.mouse.wheel(0,575);await wait(320)}
+   await wait(1800)
+   assert.equal(reads.length,1)
+   assert.equal(reads[0].chapter,'1')
+   assert.equal(reads[0].series,'My Series')
+   console.log(brand,'background, saver and reading passed')
+   continue
+ }
  await popup.click('#settings');await popup.check('#ahead')
  await until(s=>s?.progressAhead?.startsWith('2 chapters'))
  assert.equal(posts.length,n*3)
@@ -93,7 +155,7 @@ try{for(const brand of browsers){
  assert.equal(posts.length,n*6)
  await tab.evaluate(()=>{history.pushState(null,'','/series/book/chapter/3');for(const image of document.images){image.src=image.src.replace('/image/2/','/image/3/')}})
  await until(async s=>s?.ready===n&&posts.length===n*7&&(await keys()).length===n)
- await popup.click('#start')
+ await popup.evaluate(()=>document.querySelector('#start').click())
  await until(s=>!s?.enabled)
  await tab.reload()
  await wait(400)
@@ -107,8 +169,8 @@ try{for(const brand of browsers){
  posts.length=0
  await go(1)
  await popup.reload()
- await popup.waitForFunction(()=>document.querySelector('#series').value)
- await popup.click('#start')
+ await popup.waitForFunction(()=>document.querySelector('#series').value,null,{polling:100})
+ await popup.evaluate(()=>document.querySelector('#start').click())
  await until(s=>s?.ready===n)
  assert(posts.every(([,ordinal])=>ordinal==='1'))
  await popup.click('#settings')

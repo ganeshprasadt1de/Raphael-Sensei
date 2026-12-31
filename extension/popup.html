@@ -12,7 +12,7 @@
 <label><input type="radio" name="mode" value="quality">Quality</label></fieldset>
 <small id="hint"></small>
 
-<div class="row"><button id="original" disabled>Show original</button></div>
+<div class="row"><button id="resume" hidden>Resume</button><button id="original" disabled>Show original</button></div>
 <button id="grant" hidden></button>
 </section>
 <section id="prefs" hidden>
@@ -23,6 +23,8 @@
 <button id="connect" class="primary">Connect</button></div>
 <label class="check"><input type="checkbox" id="ahead">Translate two chapters ahead</label>
 <small class="aheadHint">Starts after the current chapter finishes. Requires links to the next chapters on this site.</small>
+<label class="check"><input type="checkbox" id="background" checked>Keep translating in background tabs</label>
+<label class="check"><input type="checkbox" id="track" checked>Save completed chapters in Extension library</label>
 <label>Lettering<select id="font"><option value="manga">Manga</option><option value="classic">Classic</option></select></label>
 <label class="check"><input type="checkbox" id="effects" checked>Translate sound effects in Fast and Quality</label>
 <details><summary>Laptop resources</summary><small>Blank fields use desktop settings. Changes apply to the next tab translation.</small><div id="limits"></div></details>

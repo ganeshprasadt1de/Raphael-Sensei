@@ -18,7 +18,8 @@ test('blank and repainted canvases, stale replies and tab shutdown',async()=>{
    closest:()=>null,getBoundingClientRect:()=>({width:560,height:800,left:0,right:560,top:0,bottom:800})}
  const ctx={clearRect(){},drawImage(){},getImageData(){return {data:new Uint32Array([0,stamp])}}}
  const mock={
-   chrome:{runtime:{onMessage:{addListener:fn=>events.receive=fn},sendMessage:msg=>{
+   chrome:{storage:{onChanged:{addListener(){}}},runtime:{onMessage:{addListener:fn=>events.receive=fn},sendMessage:msg=>{
+     if(msg.kind==='bookmark')return Promise.resolve({})
      if(msg.kind==='chapter')return Promise.resolve()
      return new Promise(resolve=>jobs.push(resolve))
    }}},

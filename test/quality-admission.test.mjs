@@ -11,7 +11,7 @@ for(const mode of ['quality','instant'])test(mode+' preserves reader order but a
  const gate=Promise.withResolvers(),poll=Promise.withResolvers(),second=Promise.withResolvers()
  const posts=[],readers=[],session={config:{link:'http://127.0.0.1:47836/#'+'a'.repeat(32)}}
  const api={tabs:{onRemoved:{addListener(){}}},runtime:{getManifest:()=>({version:'test'}),onMessage:{addListener(){}}},
-   storage:{session:{get:async key=>({[key]:session[key]}),set:async value=>Object.assign(session,value)}},
+   storage:{local:{get:async()=>({})},session:{get:async key=>({[key]:session[key]}),set:async value=>Object.assign(session,value)}},
    permissions:{contains:async()=>true}}
  const src=fs.readFileSync(new URL('../extension/background.js',import.meta.url),'utf8')
  const env=vm.createContext({chrome:api,URL,URLSearchParams,TextEncoder,AbortSignal,crypto,IDBKeyRange:{bound(){}},indexedDB:{open:()=>({})},
@@ -105,7 +105,7 @@ test('a late visible image goes before a speculative download',()=>{
    closest:()=>null,getBoundingClientRect:()=>({left:0,right:500,top,bottom:top+900,width:500,height:900})})
  const visible=image(0),ahead=image(900)
  const env={document:{images:[visible,ahead],createElement:()=>({getContext(){}})},
-   chrome:{runtime:{onMessage:{addListener(){}}}},innerHeight:800,innerWidth:600,
+   chrome:{storage:{onChanged:{addListener(){}}},runtime:{onMessage:{addListener(){}}}},innerHeight:800,innerWidth:600,
    getComputedStyle:()=>({visibility:'visible'})}
  const reader=fs.readFileSync(new URL('../extension/reader.js',import.meta.url),'utf8')
  vm.runInNewContext(reader.replace(' let capturing=false',' globalThis.check=(mode,node)=>{options={mode};return aheadOfVisiblePage(node)};let capturing=false'),env)

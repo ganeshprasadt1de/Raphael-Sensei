@@ -40,7 +40,7 @@ test('switches discard old tickets, including uploads finishing late, and isolat
  const cancelled=[],waiting=Promise.withResolvers()
  const chrome={runtime:{getManifest:()=>({version:'test'}),onMessage:{addListener(){}}},
    tabs:{onRemoved:{addListener(){}}},permissions:{contains:async()=>true},
-   storage:{session:{set:async()=>{},get:async()=>({config:{link:'http://127.0.0.1:47836/#'+'a'.repeat(32)}})}}}
+   storage:{local:{get:async()=>({})},session:{set:async()=>{},get:async()=>({config:{link:'http://127.0.0.1:47836/#'+'a'.repeat(32)}})}}}
  const env=vm.createContext({chrome,Blob,crypto,URL,URLSearchParams,TextEncoder,AbortSignal,
    indexedDB:{open:()=>({})},IDBKeyRange:{bound(){}},fetch:async(url,init)=>{
      const q=new URL(url).searchParams
