@@ -25,39 +25,107 @@ const result=req=>new Promise((resolve,reject)=>{
  req.onsuccess=()=>resolve(req.result)
  req.onerror=()=>reject(req.error)
 })
-// A page from a previous chapter can finish after navigation.
+// Pin the current chapter and its two successors in this tab only.
 const chapters=new Map()
-async function selectChapter(tab,scope){
- if(chapters.get(tab)===scope)return
- chapters.set(tab,scope)
+const planKey=tab=>'reading:'+tab
+async function selectChapter(tab,scopes){
+ const keep=new Set(scopes)
+ chapters.set(tab,keep)
  const pages=await store()
  const cursor=pages.openKeyCursor(IDBKeyRange.bound([tab],[tab,[]]))
  cursor.onsuccess=()=>{
    const p=cursor.result
-   if(chapters.get(tab)!==scope)return
-   if(!p){if(scope===null)chapters.delete(tab);return}
-   if(p.key[1]!==scope)pages.delete(p.key)
+   if(chapters.get(tab)!==keep)return
+   if(!p){if(!keep.size)chapters.delete(tab);return}
+   if(!keep.has(p.key[1]))pages.delete(p.key)
    p.continue()
  }
 }
-api.tabs.onRemoved.addListener(tab=>{
+async function forget(tab){
  retire(tab)
- void selectChapter(tab,null)
-})
-async function remember(key,image){
+ await Promise.all([selectChapter(tab,[]),api.storage.session.remove(planKey(tab))])
+}
+api.tabs.onRemoved.addListener(tab=>void forget(tab))
+api.runtime.onStartup?.addListener(async()=>{
+ // Session storage is gone after a browser restart. Never reuse an old tab id.
  const pages=await store()
- if(chapters.get(key[0])!==key[1])return
- await result(pages.put({time:Date.now(),size:image.length,image},key))
- const cursor=pages.index('age').openKeyCursor(null,'prev')
- let size=0
+ const cursor=pages.openKeyCursor()
  cursor.onsuccess=()=>{
    const p=cursor.result
    if(!p)return
-   size+=p.key[1]
-   if(size>96*1024**2)pages.delete(p.primaryKey)
+   if(!chapters.has(p.key[0]))pages.delete(p.key)
    p.continue()
  }
+})
+async function remember(key,value){
+ const pages=await store()
+ if(!chapters.get(key[0])?.has(key[1]))return
+ await result(pages.put(value,key))
 }
+async function scopeFor(origin,route){
+ const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(origin+'|'+route))
+ return Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('')
+}
+async function readPlan(tab){
+ const key=planKey(tab)
+ return (await api.storage.session.get(key))[key]
+}
+async function configure(msg,sender,session){
+ const tab=sender.tab.id,origin=new URL(sender.url||sender.tab.url).origin
+ const previous=await readPlan(tab)
+ const routes=[msg.chapter||'']
+ if(previous?.origin===origin&&msg.options?.ahead&&previous.options.series===msg.options.series){
+   const index=previous.routes.indexOf(routes[0])
+   if(index>=0)routes.push(...previous.routes.slice(index+1))
+ }
+ const plan={origin,routes,options:msg.options,next:msg.next}
+ if(sessions.get(tab)!==session)return
+ if(msg.options)await api.storage.session.set({[planKey(tab)]:plan})
+ return pin(tab,session,plan)
+}
+async function pin(tab,session,plan){
+ const scopes=await Promise.all(plan.routes.map(r=>scopeFor(plan.origin,r)))
+ if(sessions.get(tab)!==session)return
+ session.plan=plan
+ session.scopes=scopes
+ await selectChapter(tab,scopes)
+}
+async function extend(msg,sender){
+ const tab=sender.tab.id,session=currentSession(tab)
+ await session.ready
+ const plan=session.plan||await readPlan(tab)
+ if(plan?.paused||!plan?.options?.ahead||plan.routes[0]!==msg.chapter||sessions.get(tab)!==session)return {cancelled:true}
+ const routes=[...new Set([msg.chapter,...msg.routes])].slice(0,3)
+ if(routes.some(r=>new URL(r,plan.origin).origin!==plan.origin))throw Error('Different reader site.')
+ // Rediscovery is incremental. Keep a previously verified suffix until
+ // the reader identifies a different successor.
+ if(routes.every((r,i)=>plan.routes[i]===r)){
+   if(!session.plan)await pin(tab,session,plan)
+   return {ok:true}
+ }
+ const next={...plan,routes}
+ await api.storage.session.set({[planKey(tab)]:next})
+ await pin(tab,session,next)
+ return {ok:true}
+}
+function routeOf(url){
+ return url.pathname+url.search+(/^#(?:\/|!?chapter)/i.test(url.hash)?url.hash:'')
+}
+async function restore(tab,url){
+ const plan=await readPlan(tab)
+ if(!plan)return
+ if(!url)return forget(tab)
+ const u=new URL(url),route=routeOf(u)
+ if(plan.origin!==u.origin||(!plan.routes.includes(route)&&route!==plan.next))return forget(tab)
+ if(plan.paused)return
+ const status=await api.tabs.sendMessage(tab,{action:'status'}).catch(()=>null)
+ if(status?.enabled)return
+ await api.scripting.executeScript({target:{tabId:tab},files:['reader.js']})
+ await api.tabs.sendMessage(tab,{action:'restore',route,options:plan.options})
+}
+api.tabs.onUpdated?.addListener((tab,change,info)=>{
+ if(change.status==='complete')void restore(tab,info.url).catch(()=>{})
+})
 function endpoint(link){
  const u=new URL(link)
  if(u.protocol!=='http:'||!u.port||u.username||u.password||u.pathname!=='/'||u.search||
@@ -99,12 +167,15 @@ async function encode(blob){
 }
 async function chapterKey(msg,sender,session=currentSession(sender.tab.id)){
  const tab=sender.tab.id
- const origin=new URL(sender.tab.url||sender.url).origin
- const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(origin+'|'+(msg.chapter||'')))
- const scope=Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('')
- if(sessions.get(tab)!==session)throw Error("Reader changed.")
- await selectChapter(tab,scope)
- return scope
+ session.ready??=(async()=>{
+   const plan=await readPlan(tab)
+   if(plan)return pin(tab,session,plan)
+   return configure(msg,sender,session)
+ })()
+ await session.ready
+ const index=session.plan?.routes.indexOf(msg.chapter||'')??-1
+ if(sessions.get(tab)!==session||index<0)throw Error('Reader changed.')
+ return session.scopes[index]
 }
 // A smaller image can finish fetching first. Admit concurrent requests in
 // reader order so the next page cannot become the previous page's context.
@@ -180,7 +251,7 @@ async function submit(msg,sender,prior,admitted){
    const url=new URL(msg.src)
    if(!/^https?:$/.test(url.protocol)||!await api.permissions.contains({origins:[url.protocol+'//'+url.hostname+'/*']}))
      return {grant:url.protocol+"//"+url.hostname}
-   const r=await fetch(url,{credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'})
+   const r=await fetch(url,{credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(24000)})
    if(!r.ok||!/^image\/(png|jpe?g|webp)\b/.test(r.headers.get('Content-Type')))throw Error('This image host declined the page.')
    blob=await r.blob()
  }else{
@@ -193,11 +264,18 @@ async function submit(msg,sender,prior,admitted){
  const token=JSON.stringify(key)
  const cached=await result((await store()).get(key))
  if(cached){
-   if(q.has('archive'))void request(config.link,'?touch='+q.get('archive'),new Blob([])).catch(()=>{})
-   return {image:cached.image,cached:true}
+   if(msg.ahead)return {stored:true,cached:true,empty:cached.empty}
+   if(q.has('archive')&&!session.touched){
+     session.touched=true
+     void request(config.link,'?touch='+q.get('archive'),new Blob([])).catch(()=>{})
+   }
+   if(cached.empty)return {empty:true,cached:true}
+   // Existing entries hold data URLs. Store new images as compact binary blobs.
+   const image=typeof cached.image==='string'?cached.image:await encode(cached.image)
+   return {image,cached:true}
  }
  if(prior)await prior
- if(!active()||chapters.get(tab)!==scope)throw Error('Chapter changed.')
+ if(!active()||!chapters.get(tab)?.has(scope))throw Error('Chapter changed.')
  if(pending.has(token))admitted?.()
  else{
    pending.set(token,(async()=>{
@@ -228,18 +306,38 @@ async function submit(msg,sender,prior,admitted){
        if(config.local&&(e.expired||e.name==='TypeError'))return {offline:true}
        throw e
      }
-     if(r.headers.get('content-type')==='application/json')return r.json()
-     const image=await encode(await r.blob())
-     if(active())await remember(key,image)
+     if(r.headers.get('content-type')==='application/json'){
+       const data=await r.json()
+       if(data.empty&&active()&&msg.chapter)await remember(key,{empty:true})
+       return data
+     }
+     const output=await r.blob()
+     if(active())await remember(key,{image:output})
+     if(msg.ahead)return {stored:true}
+     const image=await encode(output)
      return {image,ms:Number(r.headers.get('X-Translation-Ms')),queued:Number(r.headers.get('X-Queue-Ms'))}
    })().finally(()=>pending.delete(token)))
  }
  return pending.get(token)
 }
 async function handle(msg,sender){
+ if(sender.tab&&msg.kind==='leave'){await forget(sender.tab.id);return {ok:true}}
+ if(sender.tab&&msg.kind==='ahead')return extend(msg,sender)
  if(sender.tab&&(msg.kind==='chapter'||msg.kind==='stop')){
-   retire(sender.tab.id)
-   if(msg.kind==='chapter')await chapterKey(msg,sender)
+   const tab=sender.tab.id
+   if(msg.kind==='stop'){
+     retire(tab)
+     const plan=await readPlan(tab)
+     if(plan&&plan.routes[0]===msg.chapter){
+       await api.storage.session.set({[planKey(tab)]:{...plan,paused:true,routes:[msg.chapter],next:null}})
+       await selectChapter(tab,[await scopeFor(plan.origin,msg.chapter)])
+     }else await forget(tab)
+   }else{
+     retire(tab)
+     const session=currentSession(tab)
+     session.ready=configure(msg,sender,session)
+     await session.ready
+   }
    return {ok:true}
  }
  if(msg.kind==='reconnect'&&sender.tab){

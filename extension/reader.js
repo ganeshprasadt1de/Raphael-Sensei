@@ -61,14 +61,15 @@
  function pulse(){
    if(!options||document.hidden)return
    if(currentRoute()!==route){changeChapter();return}
-   if(!reconnecting&&performance.now()>=checkAt&&[...items.values()].some(i=>i.near&&i.state==='offline')){
+
+   if(!reconnecting&&performance.now()>=checkAt&&[...items.values()].some(i=>i.state==='offline')){
      reconnecting=true
      const turn=epoch
      api.runtime.sendMessage({kind:'reconnect'}).then(r=>{
        if(turn===epoch&&r?.connected)resume()
      }).catch(()=>{}).finally(()=>{reconnecting=false;checkAt=performance.now()+1500})
    }
-   for(const [node,item] of items)if(item.near&&node.isConnected&&node.localName==='canvas')refresh(node,item)
+   for(const [node,item] of items)if((item.near||item.state==='waiting')&&node.isConnected&&node.localName==='canvas')refresh(node,item)
    update();void pump()
  }
  function scroll(){
@@ -140,7 +141,6 @@
    frame=0
    for(const [node,item] of items){
      if(!node.isConnected||item.src!==key(node)){remove(node,item);scan();continue}
-     if(item.near&&!item.lookedAhead&&options&&node.localName==='img')preload(node,item)
      if(item.badge||item.state==='working'||item.near&&!item.state)progress(node,item)
      if(item.host&&(item.near||item.last==null||item.showOriginal!==original)){
        position(node,item)
@@ -163,9 +163,16 @@
      if(currentRoute()!==route){changeChapter();return}
      for(const [node,item] of items)if(!node.isConnected||key(node)!==item.src)remove(node,item)
      for(const node of document.querySelectorAll('img,canvas')){
+       if(node.localName==='img')eager(node)
        if(items.has(node)||!candidate(node))continue
-       items.set(node,{src:key(node)})
+       const item={src:key(node)}
+       items.set(node,item)
+       refresh(node,item)
        observer.observe(node)
+     }
+     if(options.ahead&&!linkedNext&&location.origin){
+       linkedNext=nextRoute(document,chapter)
+       if(linkedNext){preview=null;progressAhead=''}
      }
      update()
    })
@@ -173,6 +180,7 @@
  async function page(node){
    const w=node.naturalWidth||node.width,h=node.naturalHeight||node.height
    if(w*h>28000000||Math.max(w,h)>15500)throw Error('Split this long image before translating.')
+   if(node.localName==='img'&&!node.crossOrigin&&/^https?:/.test(key(node))&&new URL(key(node)).origin!==location.origin)return {src:key(node)}
    const c=document.createElement('canvas')
    c.width=w;c.height=h
    c.getContext('2d').drawImage(node,0,0)
@@ -190,25 +198,131 @@
      throw e
    }
  }
- // Let the browser load only nearby pages of the same dimensions.
- // Quality can then share model startup across the queued pictures.
- function preload(node,item){
-   const first=node.getBoundingClientRect()
-   if(first.top>=innerHeight||first.bottom<=0)return
-   item.lookedAhead=true
-   const limit=options.mode==='quality'?3:options.mode==='instant'?2:1
-   let count=0
-   for(const next of document.images){
-     if(next===node||!next.src||next.closest('nav,aside,header,footer,[role="banner"],[role="advertisement"],[hidden]'))continue
-     const r=next.getBoundingClientRect()
-     if(r.right<=0||r.left>=innerWidth||r.top<first.bottom-1||r.top>innerHeight*5.5||Math.abs(r.width-first.width)>2||r.height<165)continue
-     if(++count>limit)break
-     if(next.loading==='lazy'&&!next.complete){
-       const loading=next.getAttribute('loading')
-       next.loading='eager'
-       next.setAttribute('loading',loading)
+ const excluded='nav,aside,header,footer,[role="banner"],[role="advertisement"],[hidden]'
+ const lazySource=node=>['data-src','data-lazy-src','data-original','data-url'].map(k=>node.getAttribute(k)).find(Boolean)
+ function eager(node){
+   if(node.closest(excluded))return
+   const lazy=lazySource(node)
+   if(!lazy&&node.loading!=='lazy'&&!node.hasAttribute('data-srcset'))return
+   if(!lazy&&node.width&&node.width<180&&node.getBoundingClientRect().width<180)return
+   if(lazy&&(!node.getAttribute('src')||node.src.startsWith('data:')||node.complete&&node.naturalWidth<180||node.classList.contains('lazyload'))){
+     try{
+       const u=new URL(lazy,document.baseURI)
+       if(/^https?:$/.test(u.protocol)&&node.src!==u.href)node.src=u.href
+     }catch{}
+   }
+   if(!node.srcset&&node.dataset.srcset)node.srcset=node.dataset.srcset
+   if(node.loading==='lazy')node.loading='eager'
+ }
+ function identify(u){
+   const m=u.pathname.match(/^(.*?(?:chapter|ch)[/_.-]+)(\d+(?:\.\d+)?)\/?$/i)
+   if(m)return [m[1],Number(m[2])]
+   for(const k of ['chapter','ch']){
+     const value=u.searchParams.get(k)
+     if(value&&/^\d+(?:\.\d+)?$/.test(value)){
+       const rest=new URLSearchParams(u.search)
+       rest.delete(k)
+       return [u.pathname+'?'+rest,Number(value)]
      }
    }
+ }
+ // Require a link from the reader. Never invent chapter numbers or cross sites.
+ function nextRoute(doc,base){
+   const here=new URL(base,location.origin)
+   const current=identify(here)
+   let best,rank=Infinity
+   for(const a of doc.querySelectorAll('a[href],link[rel~="next"],option[value]')){
+     const href=a.getAttribute('href')||a.getAttribute('value')
+     if(!href||href.startsWith('#'))continue
+     let u
+     try{u=new URL(href,here)}catch{continue}
+     if(u.origin!==here.origin||u.username||u.password||u.href===here.href)continue
+     const dest=identify(u)
+     const explicit=/\bnext\b/i.test(a.getAttribute('rel')||'')||/next\s*chapter|次の話/i.test((a.getAttribute('aria-label')||'')+' '+a.textContent)
+     if(current){
+       if(!dest||current[0]!==dest[0]||dest[1]<=current[1]||dest[1]>=rank)continue
+       rank=dest[1]
+     }else{
+       if(!explicit||u.pathname.split('/').slice(0,-1).join('/')!==here.pathname.split('/').slice(0,-1).join('/'))continue
+       rank=0
+     }
+     best=u.pathname+u.search
+   }
+   return best
+ }
+ let preview,progressAhead=''
+ async function prepareNext(turn){
+   const active=()=>turn===epoch&&currentRoute()===route&&!preview.signal.aborted
+   const routes=[]
+   let next=nextRoute(document,chapter)
+   if(!next){progressAhead='No next chapter link found';return}
+   try{
+     while(next&&routes.length<2&&!routes.includes(next)&&next!==chapter&&active()){
+       routes.push(next)
+       const ack=await api.runtime.sendMessage({kind:'ahead',chapter,routes})
+       if(!active()||!ack?.ok)return
+       const url=new URL(next,location.origin)
+       const response=await fetch(url,{mode:'same-origin',credentials:'same-origin',redirect:'error',signal:preview.signal})
+       if(!response.ok||!response.headers.get('content-type')?.includes('text/html'))throw Error()
+       const template=document.createElement('template')
+       template.innerHTML=await response.text()
+       const doc=template.content
+       if(!active())return
+       const sources=new Map()
+       for(const el of doc.querySelectorAll('img')){
+         if(el.closest(excluded))continue
+         const w=Number(el.getAttribute('width')),h=Number(el.getAttribute('height'))
+         if(w&&w<280||h&&h<300||w&&h&&h/w<.55)continue
+         const variants=el.getAttribute('data-srcset')||el.getAttribute('srcset')
+         const src=lazySource(el)||variants?.split(',').pop().trim().split(/\s+/)[0]||el.getAttribute('src')
+         if(!src)continue
+         try{
+           const u=new URL(src,url)
+           if(/^https?:$/.test(u.protocol))sources.set(u.href,{w,h})
+         }catch{}
+       }
+       if(!sources.size)throw Error()
+       let completed=0,failed=0
+       for(const [src,{w,h}] of sources){
+         if(!active())return
+         progressAhead='Chapter +'+routes.length+' · '+completed+' / '+sources.size+' processed'
+         try{
+           let payload
+           if(w&&h&&new URL(src).origin!==location.origin){
+             // The background worker can fetch an approved CDN directly.
+             // Avoid decoding a second copy into an unreadable canvas.
+             payload={src}
+           }else{
+             const image=new Image()
+             image.referrerPolicy='no-referrer'
+             image.src=src
+             await image.decode()
+             if(!active())return
+             if(image.naturalWidth<280||image.naturalHeight<300||image.naturalHeight/image.naturalWidth<.55)continue
+             payload=await page(image)
+           }
+           if(!active())return
+           const reply=await api.runtime.sendMessage({kind:'page',chapter:next,ahead:true,options,position:completed,...payload})
+           if(!active())return
+           if(reply.grant){grant=reply.grant;progressAhead='Allow the image host to continue';return}
+           if(reply.offline){progressAhead='Desktop offline';return}
+           if(reply.stored||reply.empty)completed++
+           else failed++
+         }catch{failed++}
+       }
+       if(!active())return
+       if(failed||!completed){progressAhead='Ahead '+routes.length+' incomplete';return}
+       progressAhead=routes.length+' chapter'+(routes.length===1?'':'s')+' processed ahead'
+       next=nextRoute(doc,next)
+     }
+   }catch{if(active())progressAhead='Could not load the next chapter'}
+ }
+ function scheduleAhead(){
+   if(!options?.ahead||preview||!items.size||running||grant)return
+   for(const item of items.values())if(!item.state||['working','offline'].includes(item.state))return
+   for(const img of document.images)if(!img.complete&&img.src&&!img.closest(excluded)&&img.width>=280)return
+   preview=new AbortController()
+   void prepareNext(epoch)
  }
  // Only speculate past the viewport when the visible reader image has
  // loaded and entered the queue. Lazy downloads can finish out of order.
@@ -228,11 +342,11 @@
  }
  let capturing=false
  async function pump(){
-   if(!options||capturing)return
+   if(!options||capturing||grant)return
    const capacity=options.mode==='quality'?4:options.mode==='instant'?3:1
    if(running>capacity)return
    const next=[...items].filter(([node,v])=>{
-     if(!v.near||v.state)return false
+     if(v.state)return false
      // A visible revisit can read IndexedDB while inference is busy.
      if(running<capacity)return true
      const r=node.getBoundingClientRect()
@@ -241,7 +355,7 @@
      const score=n=>{const r=n.getBoundingClientRect();return r.bottom<=0?innerHeight-r.bottom:Math.max(0,r.top)}
      return score(a)-score(b)
    })[0]
-   if(!next)return
+   if(!next){scheduleAhead();return}
    if(aheadOfVisiblePage(next[0]))return
    const [node,item]=next,turn=epoch,t=performance.now()
    const revision=item.revision
@@ -286,6 +400,7 @@
  }
  function stop(){
    options=null;epoch++;running=0;capturing=false;original=false;grant=''
+   preview?.abort();preview=null;progressAhead=''
    clearInterval(heartbeat)
    cancelAnimationFrame(scrollFrame);scrollFrame=0
    mutation?.disconnect();observer?.disconnect()
@@ -308,8 +423,17 @@
    }
    return title
  }
- let detectedTitle
+ let detectedTitle,linkedNext
  function changeChapter(){
+   if(location.origin&&currentRoute()!==linkedNext){
+     const old=identify(new URL(route,location.origin))
+     const next=identify(new URL(currentRoute(),location.origin))
+     if(!old||old[0]!==next?.[0]){
+       stop()
+       void api.runtime.sendMessage({kind:'leave'}).catch(()=>{})
+       return
+     }
+   }
    const title=seriesTitle()
    const series=title&&title!==detectedTitle?title:options.series
    start({...options,series})
@@ -319,7 +443,8 @@
    stop();options=config
    route=currentRoute()
    chapter=route
-   api.runtime.sendMessage({kind:"chapter",chapter}).catch(()=>{})
+   linkedNext=location.origin?nextRoute(document,chapter):undefined
+   api.runtime.sendMessage({kind:"chapter",chapter,options,next:linkedNext}).catch(()=>{})
    heartbeat=setInterval(pulse,450)
    const generation=epoch
    observer=new IntersectionObserver(entries=>{
@@ -329,13 +454,12 @@
        if(!item)continue
        item.near=e.isIntersecting
        if(item.near)refresh(e.target,item)
-       else if(item.host&&e.target.localName==='canvas'){release(item);item.state='';item.message=''}
      }
      update();void pump()
    },{rootMargin:config.mode==='quality'?'100% 0px 450% 0px':
      config.mode==='instant'?'100% 0px 375% 0px':'100% 0px 110% 0px'})
    mutation=new MutationObserver(scan)
-   mutation.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['src','srcset','class','width','height','hidden']})
+   mutation.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['src','srcset','data-src','data-srcset','data-lazy-src','data-original','loading','class','width','height','hidden']})
    window.addEventListener('scroll',scroll,true)
    window.addEventListener('resize',scan)
    document.addEventListener('load',scan,true)
@@ -348,10 +472,14 @@
  }
  api.runtime.onMessage.addListener((m,_,reply)=>{
    if(m.action==='connected'&&options)resume()
+   if(m.action==='restore'&&!options&&currentRoute()===m.route)start(m.options)
    if(m.action==='start')start(m.options)
-   if(m.action==='stop'){stop();api.runtime.sendMessage({kind:'stop'}).catch(()=>{})}
+   if(m.action==='stop'){stop();api.runtime.sendMessage({kind:'stop',chapter}).catch(()=>{})}
    if(m.action==='original'){original=!original;update()}
    const title=seriesTitle()
-   reply({enabled:!!options,original,status:visibleStatus(),grant,ready:[...items.values()].filter(i=>i.done).length,count:items.size,title,options})
+   const pages=[...items.values()]
+   const empty=pages.filter(i=>i.state==='empty').length
+   const failed=pages.filter(i=>i.state==='error').length
+   reply({empty,failed,enabled:!!options,original,status:visibleStatus(),progressAhead,grant,ready:[...items.values()].filter(i=>i.done).length,count:items.size,title,options})
  })
 })()

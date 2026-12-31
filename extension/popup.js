@@ -26,7 +26,7 @@ function show(r){
  grant=r.grant
  $('grant').hidden=!grant
  if(grant)$('grant').textContent='Allow images from '+grant
- if(r.enabled)say(r.status+' · '+r.ready+' translated / '+r.count+' detected')
+ if(r.enabled)say(r.status+' · '+r.ready+' translated / '+r.count+' detected'+(r.empty?' · '+r.empty+' without English':'')+(r.failed?' · '+r.failed+' failed':'')+(r.progressAhead?' · '+r.progressAhead:''))
 }
 function limits(){
  const values={}
@@ -38,7 +38,7 @@ function limits(){
  return values
 }
 function preferences(){
- return {lettering:$('font').value,effects:$('effects').checked?'on':'off',limits:limits(),mode:mode()}
+ return {ahead:$('ahead').checked,lettering:$('font').value,effects:$('effects').checked?'on':'off',limits:limits(),mode:mode()}
 }
 function save(){return api.storage.local.set({prefs:preferences()})}
 const supportsLocal=!!api.runtime.getManifest().key
@@ -156,6 +156,7 @@ act(async()=>{
    setInterval(()=>{if(!$('tools').hidden)tell('status').then(show,()=>{})},750)
  }catch{say('Open a manga website to translate pages.')}
  if(prefs){
+   $('ahead').checked=!!prefs.ahead
    $('font').value=prefs.lettering;$('effects').checked=prefs.effects==='on'
    for(const [k,v] of Object.entries(prefs.limits))$(k).value=v
    document.querySelector('[name=mode][value='+prefs.mode+']').checked=true

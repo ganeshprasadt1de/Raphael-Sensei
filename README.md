@@ -17,7 +17,11 @@ For the first upgrade from an older build, open the extension once after the des
 3. In the extension, open **Settings**, paste the link and choose **Connect**. Allow the laptop address. Pair again after a browser restart or a new sharing session.
 4. Open a manga page. Check the series name in **Reader** and turn on **Translate tab**. If the site stores images on another host, approve that host in the popup. Use **Alt+R** to compare the original. Turn off the switch to remove the overlay.
 
-The extension sends large page images and canvases near the viewport to the laptop. It may also select other large images. Enable it on reader tabs you trust. AniList uses the series title when web search is enabled. A rotating Raphael Sensei icon marks the page being translated. The popup shows the current page status and the number translated. Each tab keeps its own chapter in a shared browser cache of about 96 MiB. Starting another chapter in that tab clears its previous entries. On a full page reload, turn on **Translate tab** again. Choose **Clear cache** in Settings to remove them.
+The extension sends detected chapter images and canvases to your paired computer. Visible pages go first. It can select other large images, so enable it only on reader tabs you trust. AniList receives the series title when web search is enabled.
+
+Enable **Translate two chapters ahead** in extension Settings to prepare upcoming chapters after the current one. The reader follows chapter links on the same site. Pages that appear only after scrolling or running site scripts may require opening the chapter first.
+
+Refreshing the same tab reuses cached translations when site access is available. The tab keeps the current chapter and up to two upcoming chapters. Leaving the chapter drops its old pages. Choose **Clear cache** to remove cached images.
 
 Instant keeps selected dialogue on the computer running Raphael Sensei for seven days after the last read. Cached page requests renew that period. It checks earlier numbered chapters for consistent name spellings. Private tabs skip this archive. Clear cache removes browser images only.
 
