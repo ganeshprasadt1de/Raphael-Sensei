@@ -49,12 +49,12 @@ import {execFileSync} from 'node:child_process';
 import {makePage,Vision} from './lib/vision.mjs';
 import {clean} from './lib/cleanup.mjs';
 import {FastWorker} from './lib/fast-worker.mjs'
-import {Translator,MODELS,japanese,addressTerms} from './lib/translator.mjs';
+import {Translator,MODELS,draftProfile,japanese,addressTerms} from './lib/translator.mjs';
 import {appName,pageFormat} from './lib/app.mjs';
 import {Story,readJSON,writeJSON} from './lib/story.mjs';
 import {compose,html,updateLayout} from './lib/compose.mjs';
 import {effects} from './lib/effects.mjs';
-import {normalizeNames,verify} from './lib/checks.mjs';
+import {normalizeNames,verify,manifest} from './lib/checks.mjs';
 
 import {configure,probe,reviewLayers,prepareReviewHeader,gpuRoom} from './lib/hardware.mjs'
 const root=import.meta.dirname;
@@ -147,7 +147,7 @@ function pageLabel(files){
   return prefix+path.parse(files[0]).name+(files.length>1?'-joined':'');
 }
 const confirmedSpelling=new Map()
-let queueSingleChapter,portraitCache,coverQueue,owner,fastQueue=0,layoutFolder,layoutNpu,residentTracker
+let txProfile,queueSingleChapter,portraitCache,coverQueue,owner,fastQueue=0,layoutFolder,layoutNpu,residentTracker
 // Browser requests share one ordered portrait encoder. Drain the queue
 // before changing the model or releasing a chapter's source images.
 function portraitStream(model,folder){
@@ -346,8 +346,8 @@ async function finish(current,next,bench=false){
     }
     const terms={...addressTerms(blocks,story.spellings),...story.glossary}
     const draft=!bench&&!arg.fresh&&opts.profile==='fast'&&cache(story.where,'translation',
-      ['fast-page-v2',!!opts.instant,id,blocks,terms,opts.history,context,opts.gpu,opts.adapter],
-      ['models/'+MODELS.fast])
+      ['fast-page-v3',txProfile,!!opts.instant,id,blocks,terms,opts.history,context,opts.gpu,opts.adapter],
+      ['models/'+MODELS[txProfile]])
     const saved=draft&&draft.get()
     if(saved){
       blocks.splice(0,blocks.length,...saved)
@@ -895,7 +895,11 @@ async function start(){
   vision=new Vision(modelDir,{...opts,effects:opts.instant||opts.effects,threads:slots||opts.threads,ocrThreads:slots||opts.ocrThreads,repairThreads:repair});
   vision.prefetchOCR=prefetch
   vision.parallelPaint=ahead&&!opts.instant;
-  tx=new Translator(modelDir,ahead?{...opts,threads:draftThreads}:opts);
+  // Choose once per worker. Keep the requested artwork and review mode.
+  txProfile=draftProfile(opts,prefetch,hardware,modelDir,manifest)
+  const draftOpts=ahead?{...opts,threads:draftThreads}:opts
+  tx=new Translator(modelDir,txProfile===opts.profile?draftOpts:
+    {...draftOpts,profile:txProfile,instant:false});
   opts.npuPortraits=await portraits
   if(overlay)return servePages()
   if(arg.watch)return monitor();

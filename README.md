@@ -29,6 +29,8 @@ Refreshing the same tab reuses cached translations when site access is available
 
 Instant keeps selected dialogue on the computer running Raphael Sensei for seven days after the last read. Cached page requests renew that period. It checks earlier numbered chapters for consistent name spellings. Private tabs skip this archive. Clear cache removes browser images only.
 
+Instant and Fast can use the larger local text model for dialogue. This can take longer. It requires the Quality text model, automatic GPU layers, and parallel OCR with at least 8 GiB available in the GPU budget.
+
 Instant translates speech and narration. It uses nearby pixels to fill removed lettering. This can blur detailed backgrounds. Fast and Quality include optional sound effects. Quality adds visual review. New pages take longer while models load. **Laptop resources** adjusts browser jobs. Blank fields use the desktop settings.
 
 On phones and tablets, open the sharing link and choose **Translate a page** to upload a single image and compare it with the original.
