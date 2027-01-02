@@ -164,6 +164,50 @@ function endpoint(link){
  return u
 }
 const localBase='http://127.0.0.1:47836'
+// A remembered link is a pairing secret, never an HTTP credential.
+// Check the laptop before deriving its temporary translation token.
+let connecting,revision=0
+async function phoneSession(link,save=false){
+ const current=revision
+ const u=new URL(link)
+ if(u.pathname!=='/pair'||u.port!=='47837'||u.hostname==='127.0.0.1'||!/^#[a-f0-9]{32}$/.test(u.hash))throw Error('Use the extension link from Phone.')
+ u.pathname='/'
+ endpoint(u.href)
+ const hex=bytes=>Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('')
+ const nonce=hex(crypto.getRandomValues(new Uint8Array(16)))
+ const encoder=new TextEncoder()
+ const key=await crypto.subtle.importKey('raw',encoder.encode(u.hash.slice(1)),{name:'HMAC',hash:'SHA-256'},false,['sign'])
+ const sign=async label=>hex(await crypto.subtle.sign('HMAC',key,encoder.encode(label)))
+ const response=await fetch(u.origin+'/api/overlay/pair?nonce='+nonce,{credentials:'omit',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(2500)})
+ if(!response.ok)throw Error('Check Phone sharing on the laptop.')
+ const {epoch,proof}=await response.json()
+ if(typeof epoch!=='string'||!/^[-\w]{32}$/.test(epoch)||proof!==await sign('laptop:'+nonce+':'+epoch))throw Error('Laptop pairing changed. Copy a new extension link.')
+ const sessionLink=u.origin+'/#'+(await sign('session:'+epoch)).slice(0,32)
+ const {api:version,limits,version:appVersion,revisit}=await (await request(sessionLink,'/info')).json()
+ if(version!==1)throw Error('Update the desktop app.')
+ const config={link:sessionLink,phone:true,target:await scopeFor('phone',link),limits,version:appVersion,revisit}
+ if(current!==revision)throw Error('Disconnected.')
+ if(save)await api.storage.local.set({pairedPhone:link,autoLocal:false})
+ if(current!==revision)throw Error('Disconnected.')
+ await api.storage.session.set({config})
+ for(const session of sessions.values())session.offline=false
+ void syncReads().catch(()=>{})
+ return {limits,version:appVersion}
+}
+async function reconnectPhone(){
+ const id=revision
+ const {pairedPhone}=await api.storage.local.get('pairedPhone')
+ if(!pairedPhone||id!==revision)return null
+ if(!connecting)connecting=phoneSession(pairedPhone).finally(()=>{if(id===revision)connecting=null})
+ return connecting
+}
+async function disconnectPhone(){
+ revision++
+ connecting=null
+ await api.storage.local.remove('pairedPhone')
+ await api.storage.session.remove('config')
+ await api.storage.local.remove('phoneReads')
+}
 async function localConfig(){
  try{
    const response=await fetch(localBase+'/api/overlay/connect',{method:'POST',credentials:'omit',
@@ -173,7 +217,7 @@ async function localConfig(){
    const link=localBase+'/#'+key
    const info=await (await request(link,'/info')).json()
    if(info.api!==1)throw Error()
-   const config={link,local:true,version:info.version,limits:info.limits}
+   const config={link,local:true,version:info.version,limits:info.limits,revisit:info.revisit}
    if(!(await api.storage.local.get('autoLocal')).autoLocal)throw Error('Disconnected.')
    await api.storage.session.set({config})
    void syncReads().catch(()=>{})
@@ -181,13 +225,35 @@ async function localConfig(){
    return info
  }catch{throw Error('Open Raphael Sensei 1.0.1 or later on this computer.')}
 }
+async function encryptedRequest(u,suffix,body,readAt){
+ const encoder=new TextEncoder()
+ const raw=Uint8Array.from(u.hash.slice(1).match(/../g),b=>parseInt(b,16))
+ const key=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['encrypt','decrypt'])
+ const iv=crypto.getRandomValues(new Uint8Array(12))
+ const id=Array.from(iv,b=>b.toString(16).padStart(2,'0')).join('')
+ const data=await new Blob([JSON.stringify([suffix,body?'POST':'GET',readAt])+'\n',body??'']).arrayBuffer()
+ const encrypted=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:encoder.encode('request')},key,data)
+ const res=await fetch(u.origin+'/api/overlay/secure',{method:'POST',body:new Blob([iv,encrypted]),
+   credentials:'omit',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(24000)})
+ if(!res.ok)throw Object.assign(Error('Check Phone sharing.'),{expired:res.status===401})
+ const packet=new Uint8Array(await res.arrayBuffer())
+ const clear=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:packet.subarray(0,12),
+   additionalData:encoder.encode('reply:'+id)},key,packet.subarray(12)))
+ const end=clear.indexOf(10)
+ const [status,headers]=JSON.parse(new TextDecoder().decode(clear.subarray(0,end)))
+ const response=new Response(clear.subarray(end+1),{status,headers})
+ if(!response.ok)throw Error((await response.json()).error||'Check Phone sharing.')
+ return response
+}
 async function request(link,suffix,body,readAt){
  const u=endpoint(link)
+ if(u.port==='47837'&&/^#[a-f0-9]{32}$/.test(u.hash))return encryptedRequest(u,suffix,body,readAt)
+ if(globalThis.browser&&u.hostname!=='127.0.0.1')throw Error('Use Auto connect in Phone on your laptop.')
  const r=await fetch(u.origin+'/api/overlay'+suffix,{method:body?'POST':'GET',body,
    headers:{...u.origin===localBase&&{'X-Raphael-Reader':'1'},...readAt&&{'X-Raphael-Read-At':String(readAt)},
      Authorization:'Bearer '+u.hash.slice(1)},credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(24000)})
  if(!r.ok){
-   if(r.status===401&&u.origin===localBase)throw Object.assign(Error('Desktop session expired.'),{expired:true})
+   if(r.status===401&&(u.origin===localBase||u.port==='47837'))throw Object.assign(Error('Desktop session expired. Check Phone sharing.'),{expired:true})
    throw Error((await r.json()).error||'Check Phone sharing.')
  }
  return r
@@ -320,7 +386,8 @@ async function submit(msg,sender,prior,admitted){
      let r
      try{r=await request(config.link,'?'+q,blob)}
      catch(e){
-       if(config.local&&['TypeError','TimeoutError'].includes(e.name))return offline()
+       if((config.local||config.phone)&&['TypeError','TimeoutError'].includes(e.name))return offline()
+       if(config.phone&&e.expired)return offline()
        if(!config.local||!e.expired)throw e
        await localConfig()
        const current=(await api.storage.session.get('config')).config
@@ -371,29 +438,35 @@ function syncReads(entry){
  const readAt=Date.now()
  const write=readingWrites.then(async()=>{
    const {config}=await api.storage.session.get('config')
-   const {prefs,autoLocal}=await api.storage.local.get(['prefs','autoLocal'])
+   const {prefs,autoLocal,pairedPhone}=await api.storage.local.get(['prefs','autoLocal','pairedPhone'])
    if(prefs?.track===false){
-     await Promise.all([api.storage.session.remove('pendingReads'),api.storage.local.remove('pendingReads')])
+     await Promise.all([api.storage.session.remove('pendingReads'),api.storage.local.remove('pendingReads'),api.storage.local.remove('phoneReads')])
      return {ok:false}
    }
    if(!config&&!autoLocal)return {ok:false}
+   if(entry?.revisit&&!config?.revisit)return {ok:false}
    const local=config?config.local:autoLocal
-   const storage=local?api.storage.local:api.storage.session
-   const target=local?'local':await scopeFor('paired',config.link)
-   const {pendingReads=[]}=await storage.get('pendingReads')
-   const queue=pendingReads.filter(r=>r.target===target&&validRead(r.entry))
+   if(config?.phone&&(!pairedPhone||config.target!==await scopeFor('phone',pairedPhone)))return {ok:false}
+   const storage=local||config?.phone?api.storage.local:api.storage.session
+   const key=config?.phone?'phoneReads':'pendingReads'
+   const target=local?'local':config.target||await scopeFor('paired',config.link)
+   const {[key]:pendingReads=[]}=await storage.get(key)
+   const queue=pendingReads.filter(r=>r.target===target&&validRead(r.entry)&&(!r.entry.revisit||!config||config.revisit))
    if(entry){
      if(!validRead(entry))return {ok:false}
      queue.push({target,entry,readAt})
-     await storage.set({pendingReads:queue})
-   }else if(!queue.length&&pendingReads.length)await storage.remove('pendingReads')
+     await storage.set({[key]:queue})
+   }else if(!queue.length&&pendingReads.length)await storage.remove(key)
    if(!config)return {ok:true,pending:true}
    while(queue.length){
      try{await request(config.link,'/read',JSON.stringify(queue[0].entry),queue[0].readAt)}
-     catch{return {ok:true,pending:true}}
+     catch(e){
+       if(entry&&config.phone&&e.expired)void reconnectPhone().catch(()=>{})
+       return {ok:true,pending:true}
+     }
      queue.shift()
-     if(queue.length)await storage.set({pendingReads:queue})
-     else await storage.remove('pendingReads')
+     if(queue.length)await storage.set({[key]:queue})
+     else await storage.remove(key)
    }
    return {ok:true}
  })
@@ -426,7 +499,7 @@ async function handle(msg,sender){
    const {prefs}=await api.storage.local.get('prefs')
    if(sender.tab.incognito||prefs?.track===false||!plan||plan.paused||plan.origin!==url.origin||
       plan.routes[0]!==msg.chapter||routeOf(url)!==msg.chapter||!chapter||!plan.options.series)return {ok:false}
-   return syncReads({series:plan.options.series,chapter,site:url.hostname})
+   return syncReads({series:plan.options.series,chapter,site:url.hostname,...msg.revisit===true&&{revisit:true}})
  }
  if(sender.tab&&msg.kind==='leave'){await forget(sender.tab.id);return {ok:true}}
  if(sender.tab&&msg.kind==='ahead')return extend(msg,sender)
@@ -453,17 +526,26 @@ async function handle(msg,sender){
    return {ok:true}
  }
  if(msg.kind==='reconnect'&&sender.tab){
+   if(await reconnectPhone())return {connected:true}
    if(!(await api.storage.local.get('autoLocal')).autoLocal)return {connected:false}
    await localConfig()
    return {connected:true}
  }
  if(msg.kind==='page'&&sender.tab)return translate(msg,sender)
  if(sender.url!==api.runtime.getURL('popup.html'))throw Error('Open the extension.')
+ if(msg.kind==='restorePhone')return {info:await reconnectPhone()}
+ if(msg.kind==='forgetPhone'){await disconnectPhone();return {ok:true}}
  if(msg.kind==='local')return localConfig()
  if(msg.kind==='connect'){
+   if(new URL(msg.link).pathname==='/pair'){
+     revision++
+     connecting=null
+     return phoneSession(msg.link,true)
+   }
    const info=await (await request(msg.link,'/info')).json()
    if(info.api!==1)throw Error('Update the desktop app.')
-   await api.storage.session.set({config:{link:msg.link,version:info.version,limits:info.limits}})
+   await disconnectPhone()
+   await api.storage.session.set({config:{link:msg.link,version:info.version,limits:info.limits,revisit:info.revisit}})
    void syncReads().catch(()=>{})
    return info
  }

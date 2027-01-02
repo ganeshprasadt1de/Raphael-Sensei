@@ -50,6 +50,25 @@ function localView(enabled){
  $('remote').hidden=enabled
 }
 let reconnect
+let generation=0
+async function detectPhone(){
+ const id=++generation
+ clearTimeout(reconnect)
+ say('Connecting to your laptop…')
+ try{
+   const {info}=await call({kind:'restorePhone'})
+   if(id!==generation||!info)return
+   $('badge').textContent='Paired'
+   for(const [k,v] of Object.entries(info.limits||{}))if($(k))$(k).placeholder=v||'Auto'
+   if(available)await tell('connected').catch(()=>{})
+   say('Connected over WiFi.')
+ }catch(e){
+   if(id!==generation)return
+   $('badge').textContent='Offline'
+   say('Open Raphael Sensei on the same WiFi. If the address changed, pair again in Settings.')
+   reconnect=setTimeout(detectPhone,4000)
+ }
+}
 async function detectLocal(){
  clearTimeout(reconnect)
  if(!$('local').checked)return
@@ -68,6 +87,8 @@ async function detectLocal(){
  }
 }
 $('local').onchange=act(async()=>{
+ generation++
+ await call({kind:'forgetPhone'})
  const enabled=$('local').checked
  clearTimeout(reconnect)
  if(available&&$('start').getAttribute('aria-checked')==='true')show(await tell('stop'))
@@ -81,7 +102,10 @@ $('local').onchange=act(async()=>{
 async function start(){
  if(!available)throw Error('Open a manga website first.')
  if(!$('series').value.trim())throw Error('Enter the series name.')
- if(!(await api.storage.session.get('config')).config){view(true);throw Error('Connect your laptop first.')}
+ if(!(await api.storage.session.get('config')).config){
+   if((await api.storage.local.get('pairedPhone')).pairedPhone)await detectPhone()
+   if(!(await api.storage.session.get('config')).config){view(true);throw Error('Connect your laptop first.')}
+ }
  await save()
  show(await tell('start',{...preferences(),series:$('series').value.trim()}))
 }
@@ -92,8 +116,11 @@ $('connect').onclick=act(async()=>{
  const url=new URL(link)
  if(url.protocol!=='http:'||!url.port||!/^#[-\w]{32}$/.test(url.hash)||! /^(10\.|127\.0\.0\.1$|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(url.hostname)||!/^\d+(\.\d+){3}$/.test(url.hostname))throw Error('Use the private Phone link.')
  if(!await api.permissions.request({origins:[url.protocol+'//'+url.hostname+'/*']}))throw Error('Allow access to the laptop.')
+ generation++
+ clearTimeout(reconnect)
  say('Connecting…')
  const info=await call({kind:'connect',link})
+ $('link').value=''
  $('badge').textContent='Paired'
  for(const [k,v] of Object.entries(info.limits))if($(k))$(k).placeholder=v||'Auto'
  view(false);say('Connected to '+url.host)
@@ -110,6 +137,9 @@ $('start').onclick=act(async()=>{
 $('resume').onclick=act(async()=>show(await tell('resume')))
 $('original').onclick=act(async()=>show(await tell('original')))
 $('disconnect').onclick=act(async()=>{
+ generation++
+ clearTimeout(reconnect)
+ await call({kind:'forgetPhone'})
  await api.storage.local.set({autoLocal:false})
  localView(false)
  await api.storage.session.remove('config')
@@ -140,13 +170,14 @@ document.addEventListener('change',act(async e=>{
 act(async()=>{
  if(typeof activateDesktopUpdate==='function'&&await activateDesktopUpdate().catch(()=>false))return
  const {config}=await api.storage.session.get('config')
- let {prefs,autoLocal}=await api.storage.local.get(['prefs','autoLocal'])
+ let {prefs,autoLocal,pairedPhone}=await api.storage.local.get(['prefs','autoLocal','pairedPhone'])
  const local=supportsLocal&&!!autoLocal
  localView(local)
  if(local){
    view(true)
    void detectLocal()
- }else if(config&&!config.local){$('link').value=config.link;$('badge').textContent='Paired';for(const [k,v] of Object.entries(config.limits||{}))if($(k))$(k).placeholder=v||'Auto'}
+ }else if(pairedPhone)void detectPhone()
+ else if(config&&!config.local){$('badge').textContent='Paired';for(const [k,v] of Object.entries(config.limits||{}))if($(k))$(k).placeholder=v||'Auto'}
  else view(true)
  ;[tab]=await api.tabs.query({currentWindow:true,active:true})
  try{

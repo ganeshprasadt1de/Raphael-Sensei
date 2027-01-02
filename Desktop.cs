@@ -13,8 +13,8 @@ using System.Runtime.InteropServices;
 
 [assembly: System.Reflection.AssemblyTitle("Raphael Sensei")]
 [assembly: System.Reflection.AssemblyProduct("Raphael Sensei")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.2.2")]
-[assembly: System.Reflection.AssemblyVersion("1.2.2.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.2.3")]
+[assembly: System.Reflection.AssemblyVersion("1.2.3.0")]
 partial class Shelf : Form {
     const string Brand="Raphael Sensei";
     static readonly string home=AppDomain.CurrentDomain.BaseDirectory;
@@ -291,7 +291,7 @@ partial class Shelf : Form {
         FormClosing+=ClosingLibrary;
         if(!File.Exists(Path.Combine(root,"desktop.mjs")))throw new IOException("Extract the Raphael Sensei Windows ZIP and run 01_Setup.cmd first.");
         Directory.CreateDirectory(books);
-        Shown+=(s,e)=>{StartBrowser();CheckCovers();};
+        Shown+=(s,e)=>{StartBrowser();CheckCovers();if(File.Exists(PairFile))Safe(()=>OpenPhone(true));};
         FormClosed+=(s,e)=>ShutdownLibrary();
         LoadBooks(null);
     }
@@ -1214,9 +1214,28 @@ partial class Shelf : Form {
         if(series==null){SendPhone(p,request["id"],"Refresh the desktop library.",true);return;}
         Translate(new[]{request["file"]},series,request["mode"],p,(message,done)=>SendPhone(p,request["id"],message,done));
     }
-    void Pair(){
+    static readonly string PairFile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"RaphaelSensei","extension-pair.bin");
+    static string NetworkId(string ip){
+        foreach(var n in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()){
+            if(n.OperationalStatus!=System.Net.NetworkInformation.OperationalStatus.Up)continue;
+            var props=n.GetIPProperties();
+            if(!props.UnicastAddresses.Any(a=>a.Address.ToString()==ip))continue;
+            var gateway=props.GatewayAddresses.FirstOrDefault(g=>g.Address.AddressFamily==System.Net.Sockets.AddressFamily.InterNetwork);
+            if(gateway!=null)return n.Id+"|"+ip+"|"+gateway.Address;
+        }
+        return "";
+    }
+    void Pair(){OpenPhone(false);}
+    void OpenPhone(bool automatic){
         if(pairing!=null){pairing.Show();pairing.Activate();return;}
-        var dialog=new Form{Text="Phone and tablet",Icon=Icon,Font=Font,ClientSize=new Size(490,535),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false};
+        string saved="",secret="";
+        if(File.Exists(PairFile)){
+            try{
+                var data=Encoding.UTF8.GetString(System.Security.Cryptography.ProtectedData.Unprotect(File.ReadAllBytes(PairFile),null,System.Security.Cryptography.DataProtectionScope.CurrentUser)).Split('\n');
+                if(data.Length==2&&Regex.IsMatch(data[1],@"^[a-f0-9]{32}$")){saved=data[0];secret=data[1];}
+            }catch(System.Security.Cryptography.CryptographicException){}
+        }
+        var dialog=new Form{Text="Phone and tablet",Icon=Icon,Font=Font,ClientSize=new Size(490,592),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false};
         pairing=dialog;dialog.BackColor=BackColor;dialog.ForeColor=ink;
         var addresses=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList};
         foreach(var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces().Where(n=>n.OperationalStatus==System.Net.NetworkInformation.OperationalStatus.Up).OrderBy(n=>n.NetworkInterfaceType==System.Net.NetworkInformation.NetworkInterfaceType.Wireless80211?0:1)){
@@ -1226,6 +1245,13 @@ partial class Shelf : Form {
             }
         }
         addresses.Items.Add("127.0.0.1   This computer only");addresses.SelectedIndex=0;
+        var remember=new CheckBox{Text="Auto connect extensions when the app starts",Checked=secret!=""};
+        remember.SetBounds(18,530,457,36);dialog.Controls.Add(remember);
+        var matched=false;
+        for(int i=0;i<addresses.Items.Count&&saved!="";i++){
+            if(NetworkId(addresses.Items[i].ToString().Split(' ')[0])==saved){addresses.SelectedIndex=i;matched=true;break;}
+        }
+        if(automatic&&!matched){pairing=null;dialog.Dispose();return;}
         var help=new Label{Text="Use trusted home WiFi. Anyone with this link can read and upload. HTTP traffic is unencrypted."};
         var toggle=ActionButton("Start sharing",true);
         var qr=new PictureBox{SizeMode=PictureBoxSizeMode.CenterImage,BackColor=Color.White};
@@ -1235,18 +1261,37 @@ partial class Shelf : Form {
         help.SetBounds(18,12,455,54);addresses.SetBounds(18,70,275,32);toggle.Location=new Point(306,63);
         qr.SetBounds(94,117,302,302);link.SetBounds(18,434,333,32);copy.Location=new Point(358,427);detail.SetBounds(18,479,460,52);
         dialog.Controls.AddRange(new Control[]{help,addresses,toggle,qr,link,copy,detail});
+        var guide=new Label{Text="1. Start sharing on your laptop.\n\n2. Copy the extension link below. Paste it into Raphael Sensei settings in Firefox on your phone.\n\n3. Select Connect. Firefox remembers this laptop while its network address stays the same.\n\nStop sharing to forget paired extensions.",TextAlign=ContentAlignment.MiddleLeft};
+        guide.SetBounds(22,112,448,304);dialog.Controls.Add(guide);
+        Action sharingView=()=>{
+            guide.Visible=remember.Checked;qr.Visible=!remember.Checked;
+            help.Text=remember.Checked?"Use trusted home WiFi. Paired extensions can translate and save progress. HTTP is unencrypted.":"Use trusted home WiFi. Anyone with this link can read and upload. HTTP traffic is unencrypted.";
+        };
+        remember.CheckedChanged+=(s,e)=>sharingView();sharingView();
         copy.Click+=(s,e)=>{if(link.TextLength>0)Safe(()=>Clipboard.SetText(link.Text));};
         Action stop=()=>{
-            StopPhone();toggle.Text="Start sharing";addresses.Enabled=true;link.Clear();
+            StopPhone();toggle.Text="Start sharing";addresses.Enabled=true;remember.Enabled=true;link.Clear();
             if(qr.Image!=null){qr.Image.Dispose();qr.Image=null;}
             detail.Text="Sharing stopped. Check pending uploads before trying again.";
         };
-        toggle.Click+=(s,e)=>Safe(()=>{
-            if(host!=null){stop();return;}
+        Action startSharing=()=>Safe(()=>{
+            if(host!=null){stop();secret="";saved="";if(File.Exists(PairFile))File.Delete(PairFile);detail.Text="Sharing stopped. Saved pairing removed.";return;}
             var rt=Path.Combine(root,@"runtime\node-v24.24.0-win-x64");
             var start=new ProcessStartInfo(Path.Combine(rt,"node.exe"),"lib/phone.mjs "+addresses.Text.Split(' ')[0]){
                 WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,
                 RedirectStandardOutput=true,StandardOutputEncoding=Encoding.UTF8};
+            var ip=addresses.Text.Split(' ')[0];
+            if(remember.Checked){
+                var network=NetworkId(ip);
+                if(network==""){detail.Text="Select a home network with a gateway.";return;}
+                if(secret==""||network!=saved){
+                    var bytes=new byte[16];
+                    using(var rng=System.Security.Cryptography.RandomNumberGenerator.Create())rng.GetBytes(bytes);
+                    secret=BitConverter.ToString(bytes).Replace("-","").ToLowerInvariant();
+                    saved=network;
+                }
+                start.EnvironmentVariables["RAPHAEL_PHONE_PAIR"]=secret;
+            }else if(File.Exists(PairFile)){File.Delete(PairFile);secret="";saved="";}
             var p=new Process{StartInfo=start,EnableRaisingEvents=true};
             p.OutputDataReceived+=(o,a)=>{
                 if(a.Data==null||exiting||IsDisposed||!IsHandleCreated)return;
@@ -1256,6 +1301,15 @@ partial class Shelf : Form {
                     if(msg.ContainsKey("error")){stop();detail.Text=msg["error"];return;}
                     if(msg.ContainsKey("created")){LoadBooks(Selected==null?null:Selected.Folder);return;}
                     if(msg.ContainsKey("book")){ReceivePhone(p,msg);return;}
+                    if(msg.ContainsKey("ready")){
+                        if(!automatic){
+                            Directory.CreateDirectory(Path.GetDirectoryName(PairFile));
+                            File.WriteAllBytes(PairFile,System.Security.Cryptography.ProtectedData.Protect(Encoding.UTF8.GetBytes(saved+"\n"+secret),null,System.Security.Cryptography.DataProtectionScope.CurrentUser));
+                        }
+                        link.Text="http://"+ip+":47837/pair#"+secret;
+                        detail.Text="Paste this link once in extension settings. Stop sharing removes this pairing.";
+                        return;
+                    }
                     link.Text=msg["link"];detail.Text="Scan on the same WiFi. Close this window to keep sharing. Use Stop sharing to disconnect.";
                     if(msg["qr"]==""){detail.Text="Open the copied link on your other device.";return;}
                     var rows=msg["qr"].Split('/');int unit=300/(rows.Length+8);
@@ -1272,10 +1326,12 @@ partial class Shelf : Form {
                 if(!exiting&&!IsDisposed&&IsHandleCreated)BeginInvoke(new Action(()=>{if(host==p){stop();detail.Text="Sharing ended. Check your network and setup.";}p.Dispose();}));
             };
             StartWorker(p);host=p;p.BeginOutputReadLine();phone.Text="Sharing";toggle.Text="Stop sharing";addresses.Enabled=false;
-            detail.Text="Starting sharing...";
+            remember.Enabled=false;detail.Text="Starting sharing...";
         });
+        toggle.Click+=(s,e)=>{automatic=false;startSharing();};
         dialog.FormClosing+=(s,e)=>{if(host!=null&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;dialog.Hide();}};
         dialog.FormClosed+=(s,e)=>pairing=null;
+        if(automatic){startSharing();return;}
         dialog.Show(this);
     }
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();

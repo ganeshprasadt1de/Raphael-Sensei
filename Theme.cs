@@ -283,7 +283,7 @@ partial class Shelf {
             var when=DateTime.TryParse(entry["readAt"],out date)?date.ToLocalTime().ToString("dd MMM yyyy, HH:mm"):"";
             var flags=TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine;
             TextRenderer.DrawText(e.Graphics,entry["series"],bold,new Rectangle(12,r.Top+10,r.Width-24,24),ink,flags);
-            var info="Chapter "+entry["chapter"]+(entry["chapter"]==entry["highest"]?"":"   ·   Furthest "+entry["highest"]);
+            var info="Last read "+entry["chapter"]+"   ·   Furthest read "+entry["highest"];
             TextRenderer.DrawText(e.Graphics,info,Font,new Rectangle(12,r.Top+36,r.Width-24,22),ink,flags);
             TextRenderer.DrawText(e.Graphics,entry["site"]+"   ·   "+when,Font,new Rectangle(12,r.Top+56,r.Width-24,22),muted,flags);
             using(var pen=new Pen(edge))e.Graphics.DrawLine(pen,0,r.Bottom-1,r.Right,r.Bottom-1);

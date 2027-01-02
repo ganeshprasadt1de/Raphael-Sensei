@@ -7,6 +7,7 @@
  function visibility(){
    if(!options)return
    if(document.hidden){
+     revisitStart=0
      if(began)visibleTime+=performance.now()-began
      began=0
      savePosition()
@@ -83,6 +84,7 @@
  // A bookmark stores a contiguous reading position in page units. It is
  // independent of image cache eviction, zoom, window height and mode.
  let began=0,visibleTime=0,moved=false,reported=false,retryRead=0
+ let revisitStart=0,revisitSent=false
  let bookmark='',through=0,startedAt=0,resumeAt=0,savedAt=0,dirty=false,loaded=false
  function savePosition(){
    if(!dirty||!bookmark||reported||!options?.series||!moved)return
@@ -92,6 +94,7 @@
  function resetReading(){
    bookmark='';through=startedAt=resumeAt=savedAt=0;dirty=loaded=false
    began=visibleTime=retryRead=0;moved=reported=false
+   revisitStart=0;revisitSent=false
  }
  async function loadPosition(){
    const turn=epoch
@@ -109,6 +112,7 @@
    if(e.type==='keydown'&&!['PageDown','PageUp','ArrowDown','ArrowUp',' ','End','Home'].includes(e.key))return
    if(e.type==='pointerdown'&&e.clientX<document.documentElement.clientWidth)return
    moved=true
+   if(!revisitStart)revisitStart=performance.now()
  }
  function pagesInOrder(){
    const pages=[]
@@ -144,6 +148,12 @@
    if(through>before&&moved){dirty=true;resumeAt=0}
    if(dirty&&now-savedAt>900)savePosition()
    const last=pages.at(-1).r.bottom
+   // Keep the bookmark until the reader actually finishes this chapter.
+   if(!revisitSent&&revisitStart&&now-revisitStart>=2000&&last>innerHeight+2&&
+      pages.some(({r})=>Math.min(innerHeight,r.bottom)-Math.max(0,r.top)>=Math.min(160,r.height*.5))){
+     revisitSent=true
+     api.runtime.sendMessage({kind:'read',chapter,revisit:true}).catch(()=>{})
+   }
    // Hand completion to the background worker while the reader is still
    // here. The next link can unload the page on the very next event.
    if(through!==count||!moved||last>innerHeight+2||last<0||now<retryRead||

@@ -4,7 +4,7 @@ Raphael Sensei translates Japanese manga into English on Windows. It keeps a sep
 
 ## Translate a browser tab
 
-Download the Chrome or Firefox ZIP from [GitHub Releases](https://github.com/ganeshprasadt1de/Raphael-Sensei/releases/latest). Extract it into a separate folder for that browser. For Firefox, replace the files and load the temporary extension again.
+Download the Windows ZIP and your browser extension from [GitHub Releases](https://github.com/ganeshprasadt1de/Raphael-Sensei/releases/latest). Use the signed XPI for Firefox. The Firefox ZIP is for temporary testing. Extract the Chrome ZIP for Chrome or Brave.
 
 Chrome and Brave use the extension included in the Windows update. Keep Developer mode on. The app checks standard unpacked folders when it starts. For a custom location, choose **Settings** then **Extension folder** once. Select the folder containing the loaded manifest.json.
 
@@ -13,13 +13,13 @@ For the first upgrade from an older build, open the extension once after the des
 1. In Chrome, open `chrome://extensions`, enable **Developer mode** and choose **Load unpacked**. Select the extracted Chrome folder. In desktop Firefox, open `about:debugging#/runtime/this-firefox`. Choose **Load Temporary Add-on** and select `manifest.json` from the extracted Firefox folder. Firefox removes temporary extensions on restart.
 2. On the same computer, open Raphael Sensei 1.0.1 or later. In Chrome or Brave, enable **Settings** then **Auto connect on this computer**. Skip to step 4. The app listens only on 127.0.0.1 port 47836 for local browser translation.
 
-   For another device, open **Phone** in Raphael Sensei. Start sharing and copy the full link. Use a trusted network. HTTP is unencrypted. Anyone with the link can read the library and upload files.
-3. In the extension, open **Settings**, paste the link and choose **Connect**. Allow the laptop address. Pair again after a browser restart or a new sharing session.
+   For another device, use the same trusted WiFi. Open **Phone** in the Windows app. Select **Auto connect extensions when the app starts** and choose **Start sharing**. Copy the full link and keep it private.
+3. Open **Settings** in the extension. Paste the link into **Phone link** and choose **Connect**. Allow access to the laptop address. Pair again if the network address changes. **Stop sharing** removes saved pairing on the laptop.
 4. Open a manga page. Check the series name in **Reader** and turn on **Translate tab**. If the site stores images on another host, approve that host in the popup. Use **Alt+R** to compare the original. Turn off the switch to remove the overlay.
 
 The extension sends detected chapter images and canvases to your paired computer. Visible pages go first. It can select other large images, so enable it only on reader tabs you trust. AniList receives the series title when web search is enabled.
 
-Open **Extension library** in the Windows app to see the last chapter you finished for each series. Scroll through the chapter to the end. Use **Resume** in the extension to continue from your saved page. You can turn off reading history in extension Settings.
+Open **Extension library** in Windows. **Last read** follows the latest chapter you finished or revisited. **Furthest read** keeps the highest chapter you finished. Scroll to the end to record a new chapter. Use **Resume** to return to a saved page. You can turn off reading history in the extension settings.
 
 Translation continues when you switch tabs. Turn off **Keep translating in background tabs** in extension Settings to save resources.
 
