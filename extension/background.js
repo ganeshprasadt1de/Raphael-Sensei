@@ -88,10 +88,10 @@ async function configure(msg,sender,session){
  if(prefs&&msg.options)Object.assign(msg.options,{background:prefs.background!==false,track:prefs.track!==false})
  const routes=[msg.chapter||'']
  let visited=[]
- if(previous?.origin===origin&&msg.options?.ahead&&previous.options.series===msg.options.series){
+ if(previous?.origin===origin&&previous.options.series===msg.options.series){
    const index=previous.routes.indexOf(routes[0])
-   if(index>=0)routes.push(...previous.routes.slice(index+1))
-   else if(msg.next===previous.routes[0])routes.push(...previous.routes.slice(0,2))
+   if(msg.options?.ahead&&index>=0)routes.push(...previous.routes.slice(index+1))
+   else if(msg.options?.ahead&&msg.next===previous.routes[0])routes.push(...previous.routes.slice(0,2))
    visited=[...new Set([previous.routes[0],...previous.visited||[]])].slice(0,64)
  }
  const plan={origin,routes,options:msg.options,next:msg.next,visited}
@@ -139,12 +139,27 @@ async function extend(msg,sender){
 function routeOf(url){
  return url.pathname+url.search+(/^#(?:\/|!?chapter)/i.test(url.hash)?url.hash:'')
 }
+function sameSeries(origin,previous,current){
+ const a=new URL(previous,origin),b=new URL(current,origin)
+ if(a.origin!==origin||b.origin!==origin||!chapterNumber(a)||!chapterNumber(b))return false
+ // Only a chapter number may change. Keep the series path and query intact.
+ const stem=u=>{
+   const path=u.pathname.replace(/((?:^|[/_.-])(?:chapter|ch)[/_.-]+)\d+(?:\.\d+)?(?:\.html?)?\/?$/i,'$1')
+   if(path===u.pathname){
+     u.searchParams.delete('chapter');u.searchParams.delete('ch')
+     if(!u.search&&/^\/(read|reader|view|chapter)\/?$/i.test(path))return null
+   }
+   return path.length>1&&!(path.match(/^\/(?:chapter|ch)[/_.-]+$/i))?path+u.search:null
+ }
+ const left=stem(a)
+ return !!left&&left===stem(b)
+}
 async function restore(tab,url){
  const plan=await readPlan(tab)
  if(!plan)return
  if(!url)return forget(tab)
  const u=new URL(url),route=routeOf(u)
- if(plan.origin!==u.origin||(!plan.routes.includes(route)&&route!==plan.next&&!plan.visited?.includes(route)))return forget(tab)
+ if(plan.origin!==u.origin||(!plan.routes.includes(route)&&route!==plan.next&&!plan.visited?.includes(route)&&!sameSeries(plan.origin,plan.routes[0],route)))return forget(tab)
  if(plan.paused)return
  const {prefs}=await api.storage.local.get('prefs')
  if(prefs)Object.assign(plan.options,{background:prefs.background!==false,track:prefs.track!==false})
@@ -433,46 +448,91 @@ function validRead({series,site,chapter}={}){
    !/[\x00-\x1f]/.test(series.trim())&&typeof site==='string'&&/^[a-z0-9.-]{1,253}$/i.test(site)&&
    typeof chapter==='string'&&chapterPattern.test(chapter)
 }
-let readingWrites=Promise.resolve()
-function syncReads(entry){
+// Only serialize browser storage. A slow laptop must never block saving
+// the next chapter, even when the previous request is still in flight.
+let readingWrites=Promise.resolve(),deliveries=Promise.resolve(),retryTimer,retryDelay=1500
+function editReads(fn){
+ const result=readingWrites.then(fn)
+ readingWrites=result.catch(()=>{})
+ return result
+}
+function retryDelivery(){
+ if(retryTimer||typeof setTimeout!=='function')return
+ retryTimer=setTimeout(()=>{
+   retryTimer=null
+   void syncReads().catch(()=>{})
+ },retryDelay)
+ retryDelay=Math.min(30000,retryDelay*2)
+}
+async function syncReads(entry,position){
  const readAt=Date.now()
- const write=readingWrites.then(async()=>{
+ const batch=await editReads(async()=>{
    const {config}=await api.storage.session.get('config')
    const {prefs,autoLocal,pairedPhone}=await api.storage.local.get(['prefs','autoLocal','pairedPhone'])
    if(prefs?.track===false){
      await Promise.all([api.storage.session.remove('pendingReads'),api.storage.local.remove('pendingReads'),api.storage.local.remove('phoneReads')])
-     return {ok:false}
+     return
    }
-   if(!config&&!autoLocal)return {ok:false}
-   if(entry?.revisit&&!config?.revisit)return {ok:false}
-   const local=config?config.local:autoLocal
-   if(config?.phone&&(!pairedPhone||config.target!==await scopeFor('phone',pairedPhone)))return {ok:false}
-   const storage=local||config?.phone?api.storage.local:api.storage.session
-   const key=config?.phone?'phoneReads':'pendingReads'
-   const target=local?'local':config.target||await scopeFor('paired',config.link)
-   const {[key]:pendingReads=[]}=await storage.get(key)
-   const queue=pendingReads.filter(r=>r.target===target&&validRead(r.entry)&&(!r.entry.revisit||!config||config.revisit))
+   const phone=config?config.phone:!!pairedPhone
+   const local=config?config.local:autoLocal&&!phone
+   if(!config&&!phone&&!local)return
+   if(entry?.revisit&&config&&!config.revisit)return
+   const target=phone&&pairedPhone?await scopeFor('phone',pairedPhone):local?'local':config?.target||config&&await scopeFor('paired',config.link)
+   if(phone&&(!pairedPhone||config&&config.target!==target))return
+   const storage=local||phone?api.storage.local:api.storage.session
+   const key=phone?'phoneReads':'pendingReads'
+   const {[key]:pending=[]}=await storage.get(key)
+   const queue=pending.filter(r=>r.target===target&&validRead(r.entry)&&(!r.entry.revisit||!config||config.revisit))
    if(entry){
-     if(!validRead(entry))return {ok:false}
+     if(!validRead(entry))return
      queue.push({target,entry,readAt})
-     await storage.set({[key]:queue})
-   }else if(!queue.length&&pendingReads.length)await storage.remove(key)
-   if(!config)return {ok:true,pending:true}
-   while(queue.length){
-     try{await request(config.link,'/read',JSON.stringify(queue[0].entry),queue[0].readAt)}
-     catch(e){
-       if(entry&&config.phone&&e.expired)void reconnectPhone().catch(()=>{})
-       return {ok:true,pending:true}
-     }
-     queue.shift()
+   }
+   if(entry||queue.length!==pending.length){
      if(queue.length)await storage.set({[key]:queue})
      else await storage.remove(key)
    }
-   return {ok:true}
+   if(position)await api.storage.local.remove(position)
+   return {storage,key,target,config,phone,local,count:queue.length}
  })
- readingWrites=write.catch(()=>{})
- return write
+ if(!batch)return {ok:false}
+ if(!batch.count)return {ok:true}
+ const send=deliveries.then(async()=>{
+   const {storage,key,target,config,phone,local}=batch
+   if(!config){
+     if(phone)void reconnectPhone().catch(retryDelivery)
+     else if(local)void localConfig().catch(retryDelivery)
+     return {ok:true,pending:true}
+   }
+   while(true){
+     const first=await editReads(async()=>{
+       const active=(await api.storage.session.get('config')).config
+       if(active?.link!==config.link)return
+       const row=(await storage.get(key))[key]?.[0]
+       if(row?.target===target)return row
+     })
+     if(!first)return {ok:true}
+     try{
+       const reply=await request(config.link,'/read',JSON.stringify(first.entry),first.readAt)
+       if(!(await reply.json()).ok)throw Error('Missing reading confirmation.')
+     }catch(e){
+       if(e.expired&&phone)void reconnectPhone().catch(retryDelivery)
+       else if(e.expired&&local)void localConfig().catch(retryDelivery)
+       else retryDelivery()
+       return {ok:true,pending:true}
+     }
+     retryDelay=1500
+     await editReads(async()=>{
+       const queue=(await storage.get(key))[key]
+       if(!queue?.length||JSON.stringify(queue[0])!==JSON.stringify(first))return
+       if(queue.length===1)await storage.remove(key)
+       else await storage.set({[key]:queue.slice(1)})
+     })
+   }
+ })
+ deliveries=send.catch(()=>{})
+ return send
 }
+api.runtime.onStartup?.addListener(()=>{void syncReads().catch(()=>{})})
 api.storage.onChanged?.addListener((changes,area)=>{
  if(area==='local'&&changes.prefs?.newValue?.track===false)void syncReads().catch(()=>{})
 })
@@ -481,25 +541,27 @@ function chapterNumber(url){
  const chapter=url.pathname.match(/(?:^|[/_.-])(?:chapter|ch)[/_.-]+(\d+(?:\.\d+)?)(?:\.html?)?\/?$/i)?.[1]??url.searchParams.get('chapter')??url.searchParams.get('ch')
  return chapterPattern.test(chapter)?chapter:null
 }
+async function positionKey(url,series){
+ return 'position:'+await scopeFor(url.origin,JSON.stringify([series,chapterNumber(url),url.pathname]))
+}
 async function handle(msg,sender){
  if(sender.tab&&msg.kind==='bookmark'){
    const url=new URL(sender.url||sender.tab.url)
    if(sender.tab.incognito||!chapterNumber(url)||routeOf(url)!==msg.chapter||!msg.series)return {}
-   const key='position:'+await scopeFor(url.origin,JSON.stringify([msg.series,chapterNumber(url),url.pathname]))
+   const key=await positionKey(url,msg.series)
    const data=await api.storage.local.get(null)
    const old=Object.keys(data).filter(k=>k.startsWith('position:')&&k!==key)
      .sort((a,b)=>data[b].time-data[a].time).slice(99)
    if(old.length)await api.storage.local.remove(old)
-   return {key}
+   return {key,through:data[key]?.through}
  }
  if(sender.tab&&msg.kind==='read'){
    const url=new URL(sender.url||sender.tab.url)
    const chapter=chapterNumber(url)
    const plan=await readPlan(sender.tab.id)
-   const {prefs}=await api.storage.local.get('prefs')
-   if(sender.tab.incognito||prefs?.track===false||!plan||plan.paused||plan.origin!==url.origin||
+   if(sender.tab.incognito||!plan||plan.paused||plan.origin!==url.origin||
       plan.routes[0]!==msg.chapter||routeOf(url)!==msg.chapter||!chapter||!plan.options.series)return {ok:false}
-   return syncReads({series:plan.options.series,chapter,site:url.hostname,...msg.revisit===true&&{revisit:true}})
+   return syncReads({series:plan.options.series,chapter,site:url.hostname,...msg.revisit===true&&{revisit:true}},msg.revisit?null:await positionKey(url,plan.options.series))
  }
  if(sender.tab&&msg.kind==='leave'){await forget(sender.tab.id);return {ok:true}}
  if(sender.tab&&msg.kind==='ahead')return extend(msg,sender)

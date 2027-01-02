@@ -95,6 +95,40 @@ try{for(const brand of browsers){
  await until(s=>s?.ready===n)
  assert.equal(posts.length,n)
  assert.match((await state()).status,/^Visible page translated in \d+(?:\.\d+)? (?:ms|s)$/)
+ if(process.env.READER_SWIPE){
+   await tab.bringToFront()
+   await tab.mouse.move(150,160)
+   const swipe=async count=>{for(let i=0;i<count;i++){await tab.mouse.wheel(0,1000);await wait(105)}}
+   const switchTo=async mode=>{
+     await popup.evaluate(m=>document.querySelector('input[value="'+m+'"]').click(),mode)
+     await until(s=>s?.options?.mode===mode&&s.ready===n)
+   }
+   await swipe(4)
+   await tab.reload()
+   await until(s=>s?.ready===n)
+   assert.equal(reads.length,0)
+   await switchTo('fast')
+   await swipe(3)
+   await switchTo('quality')
+   await swipe(2)
+   await until(()=>reads.length===1)
+   assert.equal(reads[0].chapter,'1')
+   await switchTo('instant')
+   await tab.goto(base+4)
+   await until(s=>s?.ready===n)
+   await swipe(9)
+   await until(()=>reads.length===2)
+   await tab.goto(base+2)
+   await until(s=>s?.ready===n)
+   await swipe(9)
+   await until(()=>reads.length===3)
+   assert.deepEqual(reads.map(r=>r.chapter),['1','4','2'])
+   await tab.goto(base.replace('/book/','/other/')+3)
+   await wait(600)
+   assert(!(await state())?.enabled)
+   console.log(brand,'fast swipes, refresh, mode switches, chapter jumps and series isolation passed')
+   continue
+ }
  if(process.env.READER_FINISH){
    // A missing horizontal banner is not a reader page.
    await tab.evaluate(()=>{

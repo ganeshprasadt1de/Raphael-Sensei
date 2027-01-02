@@ -84,26 +84,26 @@
  // A bookmark stores a contiguous reading position in page units. It is
  // independent of image cache eviction, zoom, window height and mode.
  let began=0,visibleTime=0,moved=false,reported=false,retryRead=0
- let revisitStart=0,revisitSent=false
+ let revisitStart=0,revisitSent=false,readingId=0,advances=0
  let bookmark='',through=0,startedAt=0,resumeAt=0,savedAt=0,dirty=false,loaded=false
  function savePosition(){
    if(!dirty||!bookmark||reported||!options?.series||!moved)return
    dirty=false;savedAt=performance.now()
-   api.storage.local.set({[bookmark]:{through,time:Date.now()}}).catch(()=>{})
+   const id=readingId
+   api.storage.local.set({[bookmark]:{through,time:Date.now()}}).catch(()=>{if(id===readingId)dirty=true})
  }
  function resetReading(){
+   readingId++;advances=0
    bookmark='';through=startedAt=resumeAt=savedAt=0;dirty=loaded=false
    began=visibleTime=retryRead=0;moved=reported=false
    revisitStart=0;revisitSent=false
  }
  async function loadPosition(){
-   const turn=epoch
+   const id=readingId
    const response=await api.runtime.sendMessage({kind:'bookmark',chapter,series:options.series})
-   if(turn!==epoch||!options||options.track===false||!response?.key)return
-   const value=(await api.storage.local.get(response.key))[response.key]
-   if(turn!==epoch||!options||options.track===false)return
+   if(id!==readingId||!options||options.track===false||!response?.key)return
    bookmark=response.key
-   if(Number.isFinite(value?.through)&&value.through>0)startedAt=resumeAt=through=value.through
+   if(Number.isFinite(response.through)&&response.through>0)startedAt=resumeAt=through=response.through
    loaded=true
    observeReading()
  }
@@ -142,22 +142,32 @@
    for(let i=Math.floor(through);i<count;i++){
      const {r}=pages[i]
      const from=Math.max(0,-r.top/r.height)
-     if(r.top>=innerHeight||r.bottom<=0||i+from>through+.08)break
+     if(r.top>=innerHeight)break
+     if(r.bottom<=0)continue
+     const gap=i+from-through
+     if(gap>.08&&(!moved||!through||gap>.65||gap*r.height>innerHeight*.85))break
      through=Math.max(through,i+(r.bottom<=innerHeight+2?1:(innerHeight-r.top)/r.height))
    }
-   if(through>before&&moved){dirty=true;resumeAt=0}
-   if(dirty&&now-savedAt>900)savePosition()
+   // A swipe can advance between two animation frames. Bridge a short
+   // gap only from a known position, never across an unseen page.
+   if(moved&&through>before)advances++
+   if(moved&&through>startedAt&&through>before){dirty=true;resumeAt=0}
+   if(moved&&through>startedAt&&savedAt===0)dirty=true
+   if(dirty&&(!savedAt||now-savedAt>=600))savePosition()
    const last=pages.at(-1).r.bottom
    // Keep the bookmark until the reader actually finishes this chapter.
-   if(!revisitSent&&revisitStart&&now-revisitStart>=2000&&last>innerHeight+2&&
+   if(!revisitSent&&now>=retryRead&&revisitStart&&now-revisitStart>=2000&&last>innerHeight+2&&
       pages.some(({r})=>Math.min(innerHeight,r.bottom)-Math.max(0,r.top)>=Math.min(160,r.height*.5))){
      revisitSent=true
-     api.runtime.sendMessage({kind:'read',chapter,revisit:true}).catch(()=>{})
+     const id=readingId
+     api.runtime.sendMessage({kind:'read',chapter,revisit:true}).then(r=>{
+       if(!r?.ok&&id===readingId){revisitSent=false;revisitStart=0}
+     }).catch(()=>{if(id===readingId){revisitSent=false;revisitStart=0}})
    }
    // Hand completion to the background worker while the reader is still
    // here. The next link can unload the page on the very next event.
    if(through!==count||!moved||last>innerHeight+2||last<0||now<retryRead||
-      visibleTime+now-began<Math.max(2000,(count-startedAt)*300))return
+      (advances<3&&visibleTime+now-began<2000))return
    if([...document.images].some(img=>{
      if(img.complete&&img.naturalWidth||img.closest(excluded))return false
      const rect=img.getBoundingClientRect()
@@ -166,12 +176,12 @@
      return inReaderColumn(img,rect)&&(rect.height>=165||!rect.height||
        pages.some(({node})=>node.parentElement===img.parentElement))
    }))return
-   const turn=epoch,key=bookmark
+   const id=readingId
    reported=true
    api.runtime.sendMessage({kind:'read',chapter}).then(r=>{
      if(!r?.ok)throw Error()
-     return api.storage.local.remove(key)
-   }).catch(()=>{if(turn===epoch){reported=false;retryRead=performance.now()+10000}})
+     if(id===readingId){dirty=false;resumeAt=0}
+   }).catch(()=>{if(id===readingId){reported=false;retryRead=performance.now()+1500}})
  }
 
  const inputs=['wheel','touchmove','keydown','pointerdown']
@@ -569,8 +579,8 @@
    }catch(e){if(valid()){item.state='error';item.message=e.message}}
    finally{if(turn===epoch){running--;update();void pump()}}
  }
- function stop(){
-   savePosition()
+ function stop(keepReading=false){
+   if(!keepReading)savePosition()
    window.removeEventListener('pagehide',savePosition)
    options=null;epoch++;running=0;capturing=false;original=false;grant=''
    preview?.abort();preview=null;aheadOffline=false;progressAhead=''
@@ -580,7 +590,7 @@
    clearInterval(heartbeat)
    for(const type of inputs)window.removeEventListener(type,readingInput,true)
    document.removeEventListener('visibilitychange',visibility)
-   resetReading()
+   if(!keepReading)resetReading()
    cancelAnimationFrame(scrollFrame);scrollFrame=0
    mutation?.disconnect();observer?.disconnect()
    for(const [node,item] of items)remove(node,item)
@@ -619,7 +629,9 @@
  }
  function start(config){
    detectedTitle=seriesTitle()
-   stop();options=config
+   const keepReading=!!options&&loaded&&options.track!==false&&config.track!==false&&
+     currentRoute()===route&&options.series===config.series
+   stop(keepReading);options=config
    route=currentRoute()
    chapter=route
    linkedNext=location.origin?nextRoute(document,chapter):undefined
@@ -628,7 +640,7 @@
    for(const type of inputs)window.addEventListener(type,readingInput,{capture:true,passive:true})
    document.addEventListener('visibilitychange',visibility)
    window.addEventListener('pagehide',savePosition)
-   if(options.track!==false)void loadPosition().catch(()=>{})
+   if(!keepReading&&options.track!==false)void loadPosition().catch(()=>{})
    heartbeat=setInterval(pulse,450)
    const generation=epoch
    observer=new IntersectionObserver(entries=>{

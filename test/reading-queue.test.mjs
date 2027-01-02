@@ -9,7 +9,7 @@ test('invalid chapter links cannot block the next completed read',async()=>{
    tabs:{onRemoved:{addListener(){}}},
    storage:{local:{get:async()=>state,set:async data=>Object.assign(state,data),remove:async key=>delete state[key]},
      session:{get:async()=>({config:{local:true,link:'http://127.0.0.1:47836/#'+'a'.repeat(32)}})}}}
- const env=vm.createContext({chrome,URL,indexedDB:{open:()=>({})},AbortSignal,fetch:async(url,init)=>{
+ const env=vm.createContext({chrome,URL,crypto,TextEncoder,indexedDB:{open:()=>({})},AbortSignal,fetch:async(url,init)=>{
    const {chapter}=JSON.parse(init.body)
    if(chapter!=='2.5')return Response.json({error:'Invalid reading entry.'},{status:400})
    saved.push(chapter)
@@ -68,3 +68,29 @@ test('a late retry preserves a newer read and respects manual corrections',async
 })
 import os from 'node:os'
 import path from 'node:path'
+test('a blocked laptop cannot delay the next browser save or erase it on acknowledgement',async()=>{
+ const state={},config={local:true,revisit:true,link:'http://127.0.0.1:47836/#'+'a'.repeat(32)}
+ const area={get:async()=>structuredClone(state),set:async data=>Object.assign(state,structuredClone(data)),remove:async key=>delete state[key]}
+ const chrome={runtime:{onMessage:{addListener(){}}},tabs:{onRemoved:{addListener(){}}},storage:{local:area,session:{get:async()=>({config})}}}
+ let release,seen
+ const held=new Promise(resolve=>release=resolve),sent=new Promise(resolve=>seen=resolve),delivered=[]
+ const env=vm.createContext({chrome,URL,indexedDB:{open:()=>({})},AbortSignal,fetch:async(url,init)=>{
+   delivered.push(JSON.parse(init.body).chapter)
+   if(delivered.length===1){seen();await held}
+   return Response.json({ok:true})
+ }})
+ vm.runInContext(fs.readFileSync('extension/background.js','utf8'),env)
+ const save=chapter=>env.syncReads({series:'A',site:'example.org',chapter})
+ const first=save('10')
+ await sent
+ const next=save('13')
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.deepEqual(state.pendingReads.map(r=>r.entry.chapter),['10','13'])
+ release()
+ await Promise.all([first,next])
+ assert.deepEqual(delivered,['10','13'])
+ assert.equal(state.pendingReads,undefined)
+ assert.equal(env.sameSeries('https://example.org','/series/book/chapter/13','/series/book/chapter/11'),true)
+ assert.equal(env.sameSeries('https://example.org','/series/book/chapter/13','/series/other/chapter/11'),false)
+ assert.equal(env.sameSeries('https://example.org','/chapter/13','/chapter/11'),false)
+})
