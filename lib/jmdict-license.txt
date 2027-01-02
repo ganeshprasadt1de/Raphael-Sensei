@@ -14,3 +14,6 @@ https://github.com/scriptin/jmdict-simplified/releases/tag/3.6.2%2B2026122821550
 ZIP SHA256 774e75019d483ae92bd1eb8b1065c33b862566bb12c7bc336fec05560dd3f4e4
 Changes: test/build-jmdict.mjs selects spellings and short English glosses,
 ranks senses by usage and domain, and compresses the entries for local lookup.
+
+The same terms apply to lib/mimetic.json. test/build-mimetic.mjs selects
+mimetic readings and shared stems from the same source.

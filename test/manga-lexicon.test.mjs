@@ -172,6 +172,13 @@ test('logo captions retain artwork and stay outside dialogue context',async()=>{
 })
 
 import {hints,senses} from '../lib/dictionary.mjs'
+test('short loanwords use complete dictionary nouns and respect series names',()=>{
+ assert.match(hints(['コンビニに行こう']),/convenience store/)
+ assert.match(hints(['ラノベを読む']),/light novel/)
+ assert.equal(hints(['コンビニに行こう'],{コンビニ:'Shop'}),'')
+ assert.equal(hints(['スーパーコンビニに行こう']),'')
+ assert.equal(hints(['リモコンを取って']),'')
+})
 test('the model gets possible senses and unmodified Japanese for skills and idioms',()=>{
  for(const term of ['鬼神','魔神','吸収','狂化','空気を読め','限界突破','聖女']){
    assert.equal(mangaReading(term),term)
@@ -316,5 +323,64 @@ test('a voicing hint requires agreement with a title in the same sentence',()=>{
  }finally{
    if(original)genre.set('ヒール',original)
    else genre.delete('ヒール')
+ }
+})
+test('a continuing sentence can span several adjacent columns from one detector box',()=>{
+ const pair=()=>['協力してこそ','成功するのです'].map((jp,i)=>({jp,x:i?0:40,y:8,w:i?40:90,h:210,origin:1,confidence:.95,ocrScore:.98}))
+ const b=pair()
+ joinComplements(b)
+ assert.deepEqual(b.map(a=>a.jp),['協力してこそ成功するのです'])
+ for(const edit of [{origin:2},{y:10},{jp:'別の人！',speaker:'Other'},{sourceEdited:true},{jp:'「別の会話」'}]){
+   const parts=pair()
+   Object.assign(parts[1],edit)
+   joinComplements(parts)
+   assert.equal(parts.length,2)
+ }
+})
+test('separate a drawn out call from a repeated name without changing the source',async()=>{
+ for(const instant of [true,false]){
+   const tx=new Translator('',{instant,profile:'fast'})
+   const calls=[]
+   tx.ask=async s=>{calls.push(s);return JSON.stringify(['Hey, Mirena...','Mirena has left.'])}
+   const items=['ねぇミレナ...','ミレナは帰った'].map(jp=>({jp,ocrScore:1}))
+   await tx.translate(items)
+   assert.equal(items[0].jp,'ねぇミレナ...')
+   assert.equal(calls.length,1)
+   assert.match(calls[0],/ねぇ、ミレナ/)
+ }
+})
+test('preserve prohibitions while separating a conversational particle',async()=>{
+ for(const instant of [true,false]){
+   const tx=new Translator('',{instant,profile:'fast'})
+   const calls=[]
+   tx.ask=async s=>{calls.push(s);return JSON.stringify(['Run.','Right.','Do not swim.'])}
+   await tx.translate(['走れ','そうだな','泳ぐな'].map(jp=>({jp,ocrScore:1})))
+   assert.equal(calls.length,1)
+   assert.match(calls[0],/そうだ、な/)
+   assert.match(calls[0],/泳ぐな/)
+ }
+})
+test('a later group on the same page can confirm a call without an extra request',async()=>{
+ const tx=new Translator('',{instant:true,profile:'fast'})
+ const calls=[]
+ tx.ask=async(s,limit,n)=>{calls.push(s);return JSON.stringify(Array(n).fill('That seems fine.'))}
+ const items=['ねぇミレナ...','まだか','待つよ','そこだ','帰るぞ','ミレナはもう行った'].map(jp=>({jp,ocrScore:1}))
+ await tx.translate(items)
+ assert.equal(calls.length,2)
+ assert.match(calls[0],/ねぇ、ミレナ/)
+ assert.equal(items[0].jp,'ねぇミレナ...')
+})
+test('a vertical name split into single characters needs aligned evidence in one region',()=>{
+ const make=()=>[...'ミレナ'].map((jp,i)=>({jp,origin:7,x:30+i,y:20+31*i,w:24,h:22,ocrScore:.99}))
+ const a=make()
+ joinComplements(a)
+ assert.equal(a.length,1)
+ assert.equal(a[0].jp,'ミレナ')
+ assert.deepEqual([a[0].x,a[0].y,a[0].w,a[0].h],[30,20,26,84])
+ for(const change of [{origin:8},{x:120},{ocrScore:.4},{sourceEdited:true},{extra:true},{speaker:'Other'},{y:150}]){
+   const b=make()
+   Object.assign(b[1],change)
+   joinComplements(b)
+   assert.equal(b.length,3)
  }
 })

@@ -1,6 +1,6 @@
 {
   "name": "raphael-sensei",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "type": "module",
   "description": "Windows local Japanese manga reader and letterer",
@@ -9,8 +9,12 @@
   },
   "dependencies": {
     "@napi-rs/canvas": "0.1.100",
+    "adm-zip": "0.7.2",
     "node-llama-cpp": "3.22.5",
-    "onnxruntime-node": "1.24.3",
-    "adm-zip": "0.5.18"
+    "onnxruntime-node": "1.24.3"
+  },
+  "overrides": {
+    "adm-zip": "0.7.2",
+    "tar": "8.2.3"
   }
 }

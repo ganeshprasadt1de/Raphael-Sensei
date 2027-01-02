@@ -1,0 +1,56 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import vm from 'node:vm'
+import fs from 'node:fs'
+
+test('invalid chapter links cannot block the next completed read',async()=>{
+ const saved=[],state={}
+ const chrome={runtime:{getManifest:()=>({version:'test'}),onMessage:{addListener(){}}},
+   tabs:{onRemoved:{addListener(){}}},
+   storage:{local:{get:async()=>state,set:async data=>Object.assign(state,data),remove:async key=>delete state[key]},
+     session:{get:async()=>({config:{local:true,link:'http://127.0.0.1:47836/#'+'a'.repeat(32)}})}}}
+ const env=vm.createContext({chrome,URL,indexedDB:{open:()=>({})},AbortSignal,fetch:async(url,init)=>{
+   const {chapter}=JSON.parse(init.body)
+   if(chapter!=='2.5')return Response.json({error:'Invalid reading entry.'},{status:400})
+   saved.push(chapter)
+   return Response.json({ok:true})
+ }})
+ vm.runInContext(fs.readFileSync('extension/background.js','utf8'),env)
+ const read=route=>{
+   env.readPlan=async()=>({origin:'https://example.org',routes:[route],options:{series:'Series'}})
+   return env.handle({kind:'read',chapter:route},{tab:{id:3,url:'https://example.org'+route}})
+ }
+ for(const route of ['/read?chapter=preview','/ch/1234567890','/read?ch=1.123456789']){
+   await read(route)
+ }
+ await read('/read?chapter=2.5')
+ assert.deepEqual(saved,['2.5'])
+ assert.equal(state.pendingReads,undefined)
+})
+
+test('a late retry preserves a newer read and respects manual corrections',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'reader-progress-'))
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
+ const source=fs.readFileSync('lib/phone.mjs','utf8')
+ const env=vm.createContext({root:dir,fs,path,process,Buffer,idFor:()=> 'series',regular:fs.existsSync})
+ vm.runInContext(source.slice(source.indexOf('function fail('),source.indexOf('async function upload(')),env)
+ const file=path.join(dir,'runtime','extension-library','series.json')
+ const read=()=>JSON.parse(fs.readFileSync(file))
+ const start=Date.now()-60000
+ const save=(chapter,time)=>env.saveReading(Object.assign([Buffer.from(JSON.stringify({series:'Sample',site:'example.org',chapter}))],{headers:{'x-raphael-read-at':String(time)}}))
+ await save('5',start+5000)
+ await save('4',start)
+ assert.equal(read().chapter,'5')
+ assert.equal(read().readAt,new Date(start+5000).toISOString())
+ await save('3',start+10000)
+ assert.equal(read().chapter,'3')
+ assert.equal(read().highest,'5')
+ fs.writeFileSync(file,JSON.stringify({...read(),chapter:'2',highest:'2',editedAt:new Date(start+20000).toISOString()}))
+ await save('5',start+15000)
+ assert.equal(read().chapter,'2')
+ assert.equal(read().highest,'2')
+ await save('3.5',start+30000)
+ assert.equal(read().chapter,'3.5')
+})
+import os from 'node:os'
+import path from 'node:path'

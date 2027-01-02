@@ -10,6 +10,14 @@ const q='North Star'
 const node={name:{native:'セリーナ・ウッド',full:'Serena Wood',first:'Serena',last:'Wood'}}
 const manga={id:123,title:{native:'北の星',english:q},characters:{nodes:[node]}}
 const data=matchSeries(q,[manga])
+test('long reader slugs may lose final punctuation but must identify one complete title',()=>{
+ const title='Adventures Beyond The Mountains'
+ const item={id:10,title:{romaji:title+'!'}}
+ assert.equal(matchSeries(title,[item])?.id,10)
+ assert.equal(matchSeries(title,[item,{id:20,title:{english:title}}]),null)
+ assert.equal(matchSeries(title+'?',[item]),null)
+ assert.equal(matchSeries(title,[{id:20,title:{english:title+' II!'}}]),null)
+})
 const line=(fields={})=>({index:2,on:true,jp:'セリーナ様です',en:'Lady Serina is here.',ocrScore:.99,...fields})
 test('require one exact series and an unambiguous native spelling',()=>{
  assert.equal(matchSeries(q,[manga,{...manga,id:456}]),null)

@@ -7,6 +7,65 @@ using System.Collections.Generic;
 using System.Linq;
 
 partial class Shelf {
+    static bool ValidChapter(string value){
+        return System.Text.RegularExpressions.Regex.IsMatch(value,@"\A[0-9]{1,9}(?:\.[0-9]{1,8})?\z");
+    }
+    static decimal ChapterValue(string value){
+        return decimal.Parse(value,System.Globalization.CultureInfo.InvariantCulture);
+    }
+    static void CorrectReading(Dictionary<string,string> entry,string chapter,string highest){
+        if(!ValidChapter(chapter)||!ValidChapter(highest)||ChapterValue(chapter)>ChapterValue(highest))
+            throw new ArgumentException("Check the chapter numbers.");
+        var file=entry["file"];
+        var row=json.Deserialize<Dictionary<string,string>>(File.ReadAllText(file));
+        if(row["readAt"]!=entry["readAt"]||row["chapter"]!=entry["chapter"]||row["highest"]!=entry["highest"])
+            throw new IOException("Reading progress changed. Check the latest entry and try again.");
+        row["chapter"]=chapter;
+        row["highest"]=highest;
+        row["editedAt"]=DateTime.UtcNow.ToString("o",System.Globalization.CultureInfo.InvariantCulture);
+        var temp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{
+            File.WriteAllText(temp,json.Serialize(row),new System.Text.UTF8Encoding(false));
+            File.Replace(temp,file,null);
+        }finally{if(File.Exists(temp))File.Delete(temp);}
+    }
+    void EditReading(Dictionary<string,string> entry){
+        using(var dialog=new Form{Text="Edit reading progress",ClientSize=new Size(440,238),
+            Font=Font,BackColor=BackColor,ForeColor=ink,FormBorderStyle=FormBorderStyle.FixedDialog,
+            StartPosition=FormStartPosition.CenterParent,MinimizeBox=false,MaximizeBox=false,ShowInTaskbar=false}){
+            var title=new Label{Text=entry["series"],AutoEllipsis=true,UseMnemonic=false};
+            title.SetBounds(18,16,404,26);
+            var last=new TextBox{AccessibleName="Last read",Text=entry["chapter"],BackColor=surface,ForeColor=ink};
+            var high=new TextBox{AccessibleName="Furthest read",Text=entry["highest"],BackColor=surface,ForeColor=ink};
+            var note=new Label{ForeColor=muted};
+            note.SetBounds(18,134,405,40);
+            int y=50;
+            foreach(var field in new[]{last,high}){
+                var label=new Label{Text=field.AccessibleName};
+                label.SetBounds(18,y+3,145,26);field.SetBounds(168,y,250,27);
+                dialog.Controls.AddRange(new Control[]{label,field});y+=40;
+            }
+            var save=ActionButton("Save",true);
+            var cancel=ActionButton("Cancel");
+            save.AutoSize=cancel.AutoSize=false;
+            save.Padding=cancel.Padding=Padding.Empty;
+            cancel.DialogResult=DialogResult.Cancel;
+            cancel.SetBounds(202,184,102,36);save.SetBounds(316,184,102,36);
+            dialog.Controls.AddRange(new Control[]{title,note,cancel,save});
+            dialog.AcceptButton=save;dialog.CancelButton=cancel;
+            Action validate=()=>{
+                bool valid=ValidChapter(last.Text)&&ValidChapter(high.Text);
+                save.Enabled=valid&&ChapterValue(high.Text)>=ChapterValue(last.Text);
+                note.Text=!valid?"Enter a chapter number such as 12 or 12.5.":!save.Enabled?
+                    "Furthest read must be at least the last chapter read.":"The original reading date will stay the same.";
+            };
+            bool linked=last.Text==high.Text;
+            high.TextChanged+=(s,e)=>{if(high.Focused)linked=false;validate();};
+            last.TextChanged+=(s,e)=>{if(linked)high.Text=last.Text;validate();};
+            save.Click+=(s,e)=>Safe(()=>{CorrectReading(entry,last.Text,high.Text);dialog.DialogResult=DialogResult.OK;});
+            validate();dialog.ShowDialog(this);
+        }
+    }
     static Color muted=Color.FromArgb(78,98,133);
     static Color edge=Color.FromArgb(209,221,240);
     static Color pale=Color.FromArgb(232,241,255);
@@ -172,10 +231,11 @@ partial class Shelf {
         var find=Caption("Search",10);
         var remove=ActionButton("Remove");
         var copy=ActionButton("Copy title");
+        var editRead=ActionButton("Edit chapter");
         var rows=new ListBox{IntegralHeight=false,BorderStyle=BorderStyle.None,DrawMode=DrawMode.OwnerDrawFixed,ItemHeight=82,AccessibleName="Completed chapters"};
         var hint=Caption("",10);
         var blank=new Label{TextAlign=ContentAlignment.MiddleCenter};
-        history.Controls.AddRange(new Control[]{search,find,remove,copy,rows,hint,blank});
+        history.Controls.AddRange(new Control[]{search,find,remove,copy,editRead,rows,hint,blank});
         var folder=Path.Combine(root,"runtime","extension-library");
         var entries=new List<Dictionary<string,string>>();
         var stamp=DateTime.MinValue;
@@ -189,7 +249,7 @@ partial class Shelf {
             }
             if(rows.SelectedIndex<0&&rows.Items.Count>0)rows.SelectedIndex=0;
             rows.EndUpdate();
-            copy.Enabled=remove.Enabled=rows.Items.Count>0;
+            editRead.Enabled=copy.Enabled=remove.Enabled=rows.Items.Count>0;
             blank.Visible=rows.Items.Count==0;
             blank.Text=entries.Count>0?"No matching series.":"Turn on Translate tab in your browser.\nRead a chapter from start to finish to save it here.";
             hint.Text=rows.Items.Count+" series   ·   Most recently read first";
@@ -229,6 +289,13 @@ partial class Shelf {
             using(var pen=new Pen(edge))e.Graphics.DrawLine(pen,0,r.Bottom-1,r.Right,r.Bottom-1);
         };
         search.TextChanged+=(s,e)=>filter();
+        editRead.Click+=(s,e)=>{
+            var entry=choice();
+            if(entry==null)return;
+            Safe(()=>EditReading(entry));
+            Safe(reloadHistory);
+        };
+        rows.DoubleClick+=(s,e)=>editRead.PerformClick();
         copy.Click+=(s,e)=>Safe(()=>{if(choice()!=null)Clipboard.SetText(choice()["series"]);});
         remove.Click+=(s,e)=>Safe(()=>{
             var row=choice();
@@ -310,7 +377,7 @@ partial class Shelf {
             }
             history.BackColor=BackColor;rows.BackColor=search.BackColor=blank.BackColor=surface;
             find.ForeColor=search.ForeColor=ink;hint.ForeColor=blank.ForeColor=muted;
-            foreach(var b in new[]{head,web,copy,remove}){
+            foreach(var b in new[]{head,web,copy,editRead,remove}){
                 bool active=b==head&&!history.Visible||b==web&&history.Visible;
                 b.AutoSize=false;b.Padding=Padding.Empty;b.Cursor=Cursors.Hand;
                 b.Font=themeButton.Font;b.BackColor=active?teal:surface;b.ForeColor=active?Color.White:ink;
@@ -336,7 +403,8 @@ partial class Shelf {
             int navRight=right-(history.Visible?0:121);
             phone.SetBounds(navRight-75,18,75,36);themeButton.SetBounds(navRight-145,18,64,36);
             history.SetBounds(x,58,span,h-79);
-            find.Location=new Point(0,20);search.SetBounds(62,16,span-278,28);
+            find.Location=new Point(0,20);search.SetBounds(62,16,span-408,28);
+            editRead.SetBounds(span-334,11,123,34);
             copy.SetBounds(span-204,11,101,34);remove.SetBounds(span-96,11,96,34);
             hint.Location=new Point(0,57);rows.SetBounds(0,86,span,history.Height-86);blank.Bounds=rows.Bounds;
             localLibrary.SetBounds(x,56,span,h-56);
@@ -464,7 +532,76 @@ partial class Shelf {
         defaults.Add(()=>priority.SelectedIndex=0);
         int currentPriority=priority.SelectedIndex;
         saveFields.Add(data=>{if(priority.SelectedIndex!=currentPriority)data["priority"]=priority.Text.ToLowerInvariant();});
-        label(basic,"GPU usage can spike during a task. The app spaces out work when NVIDIA reports usage above the target. At 100%, work runs without pauses.\n\nChanges apply to the next translation.",18,224,460,110);
+        label(basic,"The app pauses between tasks when GPU usage exceeds the target. Set 100% to run continuously.",18,209,460,48);
+        bool initialNpu=!stored.ContainsKey("npuPortraits")||!object.Equals(stored["npuPortraits"],false);
+        var npu=new CheckBox{Name="npuPortraits",Text="Automatically use the NPU when Quality is faster",
+            ForeColor=ink,Enabled=false,Bounds=new Rectangle(18,258,466,28)};
+        basic.Controls.Add(npu);
+        var hint=new Label{Text="Requires an Intel NPU and the optional OpenVINO runtime.",ForeColor=ink,Bounds=new Rectangle(35,288,284,54)};
+        basic.Controls.Add(hint);
+        var compare=ActionButton("Test five pages");
+        compare.AutoSize=false;compare.Padding=Padding.Empty;compare.SetBounds(330,292,146,36);
+        compare.Enabled=false;basic.Controls.Add(compare);
+        bool measuring=false;
+        dialog.FormClosing+=(s,e)=>{if(measuring&&e.CloseReason==CloseReason.UserClosing)e.Cancel=true;};
+        compare.Click+=async (sender,ev)=>{
+            using(var files=new OpenFileDialog{Multiselect=true,Title="Select five different pages from one chapter",Filter="Manga pages|*.jpg;*.jpeg;*.png;*.webp"}){
+                if(files.ShowDialog(dialog)!=DialogResult.OK)return;
+                if(files.FileNames.Length!=5){hint.Text="Select five different pages.";return;}
+                var args=String.Join(" ",files.FileNames.Select(p=>"\""+p+"\""));
+                measuring=true;compare.Enabled=false;npu.Enabled=false;
+                var previousAccept=dialog.AcceptButton;
+                dialog.AcceptButton=null;
+                hint.Text="Comparing Quality locally. This can take several minutes.";
+                try{
+                    var start=new System.Diagnostics.ProcessStartInfo(Path.Combine(root,@"runtime\node-v24.24.0-win-x64\node.exe"),"lib/schedule.mjs "+args){
+                        WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true};
+                    var result=await System.Threading.Tasks.Task.Run(()=>{
+                        using(var proc=RunWorker(start)){
+                            var output=proc.StandardOutput.ReadToEnd().Trim();
+                            proc.WaitForExit();
+                            return proc.ExitCode==0?output:"";
+                        }
+                    });
+                    hint.Text=result=="NPU"?"Quality can use the NPU for portraits.":result=="STANDARD"?"Quality works best without the NPU.":"Test incomplete. Check free memory and the selected files.";
+                }catch(Exception){hint.Text="Could not start the comparison.";}
+                finally{measuring=false;compare.Enabled=true;npu.Enabled=true;dialog.AcceptButton=previousAccept;}
+            }
+        };
+        var python=Path.Combine(root,@"runtime\npu\Scripts\python.exe");
+        bool available=false,resetNpu=false;
+        dialog.Shown+=async (s,e)=>{
+            if(!File.Exists(python))return;
+            hint.Text="Checking the Intel NPU...";
+            available=await System.Threading.Tasks.Task.Run(()=>{
+                try{
+                    var start=new System.Diagnostics.ProcessStartInfo(python,"-I lib/portraits.py --probe"){
+                        WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true};
+                    using(var proc=RunWorker(start)){
+                        if(!proc.WaitForExit(15000)){proc.Kill();return false;}
+                        return proc.ExitCode==0;
+                    }
+                }catch(System.ComponentModel.Win32Exception){return false;}
+                catch(InvalidOperationException){return false;}
+            });
+            if(dialog.IsDisposed)return;
+            npu.Checked=available&&(initialNpu||resetNpu);
+            npu.Enabled=available;
+            compare.Enabled=available;
+            hint.Text=available?"Test when idle. Quality uses the standard path until the NPU wins.":"Intel NPU unavailable. Check the driver and OpenVINO.";
+            if(available){
+                try{
+                    var plan=json.Deserialize<Dictionary<string,object>>(File.ReadAllText(Path.Combine(root,@"runtime\portrait-plan.json")));
+                    if(plan!=null&&plan.ContainsKey("selected"))hint.Text=object.Equals(plan["selected"],true)?
+                        "Last test selected the NPU for Quality portraits.":"Last test selected CPU and GPU for Quality.";
+                }catch(IOException){}catch(UnauthorizedAccessException){}catch(ArgumentException){}catch(InvalidOperationException){}
+            }
+        };
+        defaults.Add(()=>{resetNpu=true;npu.Checked=available;});
+        saveFields.Add(data=>{
+            if(resetNpu)data.Remove("npuPortraits");
+            if(available&&npu.Checked!=(resetNpu||initialNpu))data["npuPortraits"]=npu.Checked;
+        });
         label(extra,"Minimum free memory for running tasks together",18,6,462,30);
         label(extra,"Task",18,40,210,25);
         label(extra,"RAM (GiB)",262,40,100,25);
@@ -512,6 +649,7 @@ partial class Shelf {
         save.BackColor=save.FlatAppearance.MouseOverBackColor=teal;save.ForeColor=Color.White;
         dialog.AcceptButton=save;
         save.Click+=(s,e)=>Safe(()=>{
+            if(measuring)return;
             var latest=load();
             var before=json.Serialize(latest);
             foreach(var field in saveFields)field(latest);

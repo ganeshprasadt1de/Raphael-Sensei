@@ -116,6 +116,53 @@ test('cancel removes queued pages and disconnects only a fully retired batch',as
  await new Promise(resolve=>setImmediate(resolve))
 })
 
+test('a late done message cannot return a disconnected worker to a new reader',async t=>{
+ const workers=[]
+ const mock=t.mock.method(childProcess,'fork',()=>{
+   const child=new EventEmitter()
+   child.stderr=new EventEmitter()
+   child.connected=true
+   child.disconnect=()=>{child.connected=false}
+   child.send=()=>{assert.equal(child.connected,true)}
+   workers.push(child)
+   return child
+ })
+ syncBuiltinESMExports()
+ const server=overlays()
+ t.after(()=>{server.close();mock.mock.restore();syncBuiltinESMExports()})
+ const post=query=>{
+   const bytes=Buffer.from('89504e470d0a1a0a','hex')
+   const req={method:'POST',headers:{'content-length':bytes.length},resume(){},async *[Symbol.asyncIterator](){yield bytes}}
+   return server.route(req,{},new URL('http://localhost/api/overlay?'+query),(_,body)=>body)
+ }
+ const start=()=>post('mode=instant&series=Example&ticket=1')
+ const first=await start()
+ const old=workers[0]
+ old.emit('message',{ready:true})
+ await post('cancel='+first.id)
+ await start()
+ old.emit('message',{done:true})
+ await new Promise(resolve=>setImmediate(resolve))
+ old.emit('exit')
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(workers.length,2)
+ workers[1].emit('message',{ready:true})
+ workers[1].emit('exit')
+})
+
+test('a short reply can wrap its pauses inside a narrow balloon',()=>{
+ const ctx={measureText:s=>({width:s.length*50})}
+ for(const en of ['…Oh…','...Oh...']){
+   const b={en,box:{w:32,h:120},style:'dialogue'}
+   const fit=globalThis.MangaLetter.fit(ctx,b,1)
+   assert.equal(fit.rows.join(''),en.toUpperCase())
+   assert.ok(fit.size>=24)
+   assert.equal(fit.rows.length,3)
+   b.box.w=260
+   assert.deepEqual(globalThis.MangaLetter.fit(ctx,b,1).rows,[en.toUpperCase()])
+ }
+})
+
 test('the English renderer measures drawable quotes and preserves the editable text',()=>{
  const ctx={measureText:s=>({width:s.length*50})}
  for(const en of ['「Wait!」','『Wait!』']){
@@ -155,28 +202,32 @@ test('a long display column uses one OCR batch and keeps bottom character offset
 
 import path from 'node:path'
 test('Instant keeps one worker but releases only the departing tab chapter',async t=>{
- const directories=[],workers=[]
+ const directories=[],workers=[],layouts=[],backends=[]
  const mock=t.mock.method(childProcess,'fork',()=>{
    const child=new EventEmitter()
    workers.push(child)
    child.stderr=new EventEmitter()
    child.connected=true
    child.disconnect=()=>{child.connected=false;queueMicrotask(()=>child.emit('exit'))}
-   child.send=([file])=>{
+   child.send=files=>{
+     const [file]=files
+     layouts.push(files.layoutBook)
+     backends.push(files.layoutNpu)
      directories.push(path.dirname(path.dirname(file)))
      child.emit('message',{name:path.parse(file).name+'-page'})
      child.emit('message',{done:true})
    }
-   queueMicrotask(()=>child.emit('message',{ready:true}))
+   queueMicrotask(()=>child.emit('message',{ready:true,npuPortraits:true}))
    return child
  })
  syncBuiltinESMExports()
  const server=overlays()
  t.after(()=>{server.close();mock.mock.restore();syncBuiltinESMExports()})
- const page=async(reader,chapter)=>{
+ const page=async(reader,chapter,mode='instant')=>{
    const bytes=Buffer.from('89504e470d0a1a0a','hex')
    const req={method:'POST',headers:{'content-length':bytes.length},async *[Symbol.asyncIterator](){yield bytes}}
    const url=new URL('http://localhost/api/overlay?mode=instant&series=Book&reader='+reader.repeat(32)+'&chapter='+chapter.repeat(64))
+   url.searchParams.set('mode',mode)
    const result=await server.route(req,{},url,(_,body)=>body)
    assert.equal(result.empty,true)
  }
@@ -190,4 +241,13 @@ test('Instant keeps one worker but releases only the departing tab chapter',asyn
  assert.equal(fs.existsSync(directories[0]),false)
  assert.ok(fs.existsSync(directories[1]))
  assert.ok(fs.existsSync(directories[3]))
+ await page('a','2','quality')
+ await page('a','2','fast')
+ await page('a','2')
+ await page('b','2')
+ await page('a','3')
+ const book=path.basename(directories[4])
+ assert.deepEqual(layouts.slice(4),[undefined,book,book,undefined,undefined])
+ assert.deepEqual(backends.slice(4),[undefined,true,true,undefined,undefined])
+ assert.equal(fs.existsSync(directories[4]),false)
 })

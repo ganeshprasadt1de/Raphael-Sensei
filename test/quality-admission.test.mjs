@@ -97,6 +97,12 @@ test('crowded reviews request dialogue before cast and still reject omitted line
 test('a copied review template cannot overwrite the draft or enter history',()=>{
  const lines=[{jp:'誰',en:'Who?',flags:[]}]
  assert.throws(()=>applyReview(parseReview('L1|speaker or ?|English'),lines),/Invalid English/)
+ assert.throws(()=>applyReview(parseReview('L1|Boy|spoken English'),lines),/Invalid English/)
+ assert.throws(()=>applyReview(parseReview('L1|?|English'),lines),/Invalid English/)
+ assert.doesNotMatch(numberedPrompt(lines,{glossary:{}}),/\|spoken English/i)
+ const subject={jp:'英語',en:'English',on:true,flags:[]}
+ applyReview(parseReview('L1|Student|English'),[subject])
+ assert.equal(subject.en,'English')
  assert.equal(lines[0].en,'Who?')
 })
 

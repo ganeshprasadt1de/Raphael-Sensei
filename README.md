@@ -76,6 +76,23 @@ Set-Location Raphael-Sensei
 
 Open **Settings** in the library. Under **Performance**, CPU threads, GPU memory and NVIDIA GPU usage each default to 75%. Choose 1% to 100% and select **Save**. Changes apply to the next translation. **Restore defaults** resets both tabs. Select **Cancel** to discard changes.
 
+Quality can use an Intel NPU for character portraits. Install the optional OpenVINO runtime and save your performance settings. When the computer is idle, open **Settings**, choose **Test five pages** and select five different manga images with characters. The test runs locally and can take several minutes.
+
+Automatic mode uses the NPU only when both trials beat the fastest standard run by more than 3%. Each page must also appear at least as soon. The images, text, portrait positions and speaker assignments must match. Otherwise the app keeps its standard CPU and GPU settings. Instant and Fast use the standard path.
+
+Clear **Automatically use the NPU when Quality is faster** to reserve it for other tasks. Repeat the test after changing the hardware, drivers, models or performance settings. The app saves the comparison in `runtime\portrait-plan.json` and the compiled model in `runtime\npu\cache`.
+
+1. Install Quality and Python 3.12 for Windows x64.
+2. Open PowerShell in the app folder. Run these commands to install the optional runtime.
+
+   ```powershell
+   py -3.12 -m venv runtime\npu
+   .\runtime\npu\Scripts\python.exe -m pip install openvino==2026.5.1 numpy==2.5.5
+   ```
+
+3. Open **Settings** and choose **Performance**. The option becomes available when OpenVINO detects an Intel NPU.
+4. Select the option and choose **Save**. Start a new Quality job.
+
 The app checks your hardware at startup and before translation. It rounds the CPU thread count down, with at least one thread. The GPU memory budget guides model loading. The usage target spaces out new work when NVIDIA reports high activity. Individual tasks can exceed the target. At 100%, the app skips usage checks.
 
 **Parallel tasks** sets the free memory needed to run work together. Artwork repair requires 6 GiB of free RAM by default. Fast translation also checks that limit and looks for 6,000 MiB within the GPU budget. Quality translation checks for 12,000 MiB of free GPU memory. Lower limits can increase memory pressure. The app also checks thread capacity and driver support.

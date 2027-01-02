@@ -1,16 +1,18 @@
-import {evidence,alignDialogue} from './lib/reader-context.mjs'
+import {evidence,alignDialogue,pageNames} from './lib/reader-context.mjs'
+import {bubbleRoles} from './lib/characters.mjs'
 import {matchHeading} from './lib/catalog.mjs'
 import {pageOCR} from './lib/headings.mjs'
 import {joinComplements} from './lib/lexicon.mjs'
 import {normalizeSurnames} from './lib/surnames.mjs'
 import {displayBands} from './lib/display.mjs'
-import {consensus,classifyColumns,staggeredColumns,horizontalCaption} from './lib/reading-consensus.mjs'
+import {consensus,classifyColumns,staggeredColumns,horizontalCaption,classifyMarks} from './lib/reading-consensus.mjs'
 import {shelf} from './lib/shelf.mjs'
 import {exportChapters} from './lib/strips.mjs'
 import {cropReader,trackingWorkers,draftAllocation} from './lib/review-work.mjs'
 import {duration} from './lib/duration.mjs'
 import {inferTerms,useTerms} from './lib/terms.mjs'
-import {Magi} from './lib/magi.mjs'
+import {Magi,usePortraits} from './lib/magi.mjs'
+import {automatic,identity,eligible} from './lib/schedule.mjs'
 import {hasMagi,installMagi,prepareCrop} from './lib/install-magi.mjs'
 import {shortAddresses,voiceExamples,recoverTurns,linkBatch,resolveSpeakers,characterHistory,localizeAddress,panelOrder,trackPage,connectCast,storedAnchors,applyCast} from './lib/characters.mjs'
 import {streamBudget,draftStream} from './lib/draft-stream.mjs'
@@ -47,14 +49,14 @@ import {execFileSync} from 'node:child_process';
 import {makePage,Vision} from './lib/vision.mjs';
 import {clean} from './lib/cleanup.mjs';
 import {FastWorker} from './lib/fast-worker.mjs'
-import {Translator,MODELS,japanese} from './lib/translator.mjs';
+import {Translator,MODELS,japanese,addressTerms} from './lib/translator.mjs';
 import {appName,pageFormat} from './lib/app.mjs';
 import {Story,readJSON,writeJSON} from './lib/story.mjs';
 import {compose,html,updateLayout} from './lib/compose.mjs';
 import {effects} from './lib/effects.mjs';
 import {normalizeNames,verify} from './lib/checks.mjs';
 
-import {configure,probe,reviewLayers} from './lib/hardware.mjs'
+import {configure,probe,reviewLayers,prepareReviewHeader,gpuRoom} from './lib/hardware.mjs'
 const root=import.meta.dirname;
 const here=(...parts)=>path.join(root,...parts);
 const {values:arg,positionals:args}=parseArgs({allowPositionals:true,options:Object.fromEntries(
@@ -64,6 +66,8 @@ const {values:arg,positionals:args}=parseArgs({allowPositionals:true,options:Obj
 import {preferences,refreshHardware} from './lib/device.mjs'
 const opts=preferences(readJSON(here('settings.json')));
 const overlay=process.send&&process.env.RAPHAEL_OVERLAY
+const calibration=overlay&&process.env.RAPHAEL_CALIBRATE
+let calibrationInfo
 if(overlay){
   Object.assign(opts,JSON.parse(overlay))
   if(opts.instant){opts.effects=false;opts.trackCharacters=false}
@@ -125,17 +129,17 @@ async function trackGroup(group){
   if(!opts.trackCharacters)return;
   if(!hasMagi(modelDir)){console.warn('Missing Magi files. Character tracking unavailable.');return;}
   prepareCrop(modelDir)
-  const model=new Magi(modelDir,opts);
+  const model=residentTracker||new Magi(modelDir,opts);
   try{
     for(const p of group){
       try{
-        p.tracks=await model.extract(story.where,p.id,()=>makePage(p.files));
+        p.tracks=await model.extract(story.where,p.id,()=>p.page??makePage(p.files));
 
       }catch(e){console.warn('Character tracking failed for '+p.label,e.message.slice(0,160));p.trackError=true}
     }
     const before=opts.history?previous(story.boundary?story.runPages:story.pages,group[0].id):[];
     return storedAnchors(before,model,story.where);
-  }finally{await model.close()}
+  }finally{if(model!==residentTracker)await model.close()}
 }
 function pageLabel(files){
   const sub=path.relative(input,path.dirname(files[0]));
@@ -143,13 +147,29 @@ function pageLabel(files){
   return prefix+path.parse(files[0]).name+(files.length>1?'-joined':'');
 }
 const confirmedSpelling=new Map()
-let queueSingleChapter,portraitCache,coverQueue,owner,fastQueue=0
+let queueSingleChapter,portraitCache,coverQueue,owner,fastQueue=0,layoutFolder,layoutNpu,residentTracker
+// Browser requests share one ordered portrait encoder. Drain the queue
+// before changing the model or releasing a chapter's source images.
+function portraitStream(model,folder){
+  let tail=Promise.resolve(),failure
+  return {
+    push({id,files}){
+      tail=tail.then(async()=>{
+        if(!failure)await model.extract(folder,id,()=>makePage(files))
+      }).catch(e=>{failure=e})
+    },
+    async finish(){await tail;if(failure)throw failure},
+    async stop(){await tail}
+  }
+}
 function warmFast(){
+  // Reader batches are short, but share one repair process across a
+  // whole chapter. Load it on the first miss while OCR is running.
+  if(fastQueue>=4||overlay&&vision.prefetchOCR)warmRepair()
   if(!fastQueue)return
   if(fastQueue>=4&&!(tx instanceof FastWorker)&&!tx.gen&&!arg.watch){
     try{tx=new FastWorker(tx)}catch(e){console.warn('Using local drafts.',e.message)}
   }
-  warmRepair(fastQueue)
   fastQueue=0
 }
 const recent=[]
@@ -170,7 +190,7 @@ async function prepare(files,deferStory=false,onSource,onText) {
   // Overlay books isolate translated dialogue by mode. The source reading
   // is independent of that dialogue and keyed by pixels, assets and options.
   const readingFolder=overlay&&!edit?library:story.where
-  const store=!arg.benchmark&&cache(readingFolder,'ocr',[id,'offset-v2',grouping,story.edits.has(id),version,opts.vision,opts.gpuOCR,opts.threshold,opts.instant?'captions-v2':opts.effects,opts.adapter],['comic-text-detector.onnx','encoder_model.onnx','decoder_model.onnx','vocab.txt'].map(f=>'models/'+f));
+  const store=!arg.benchmark&&cache(readingFolder,'ocr',[id,'offset-v2',grouping,story.edits.has(id),version,opts.vision,opts.gpuOCR,opts.threshold,opts.instant?'captions-v3':opts.effects,opts.adapter],['comic-text-detector.onnx','encoder_model.onnx','decoder_model.onnx','vocab.txt'].map(f=>'models/'+f));
   let det=store&&store.get();
   if(det?.columnBounds===true&&det.blocks.some(b=>b.staggered))det=null
   const cached=!!det
@@ -194,7 +214,7 @@ async function prepare(files,deferStory=false,onSource,onText) {
       b.horizontalCaption=true
       return true
     })
-    det.blocks=det.blocks.flatMap(b=>version===2&&grouping===2?splitBalloons(b,det,columnSplit):columnSplit(b,det,true));
+    det.blocks=det.blocks.flatMap(b=>version===2&&grouping===2?splitBalloons(b,det,columnSplit,page):columnSplit(b,det,true));
     if(version===2&&grouping===2)det.blocks=verticalEffects(det.blocks,page,det);
     if(det.blocks.some(b=>!b.extra))onText?.()
     checkReader()
@@ -273,9 +293,20 @@ async function prepare(files,deferStory=false,onSource,onText) {
 function applyReading(current){
   const {id,det,page}=current
   story.fixes(id,det.blocks);
+  if(!story.edits.has(id))classifyMarks(page,det.blocks,story.names,story.glossary)
   for(const b of det.blocks)story.learnReading(b);
   if(!story.reviews.has(id))panelRows(page,det.blocks).forEach((b,i)=>b.order=i);
   det.blocks.sort((a,b)=>a.order-b.order);
+  // Use existing visual evidence before grouping dialogue for the text model.
+  // Only the geometry crosses modes. Character names and drafts stay local.
+  if(!opts.review&&!story.reviews.has(id)&&!arg['no-cast']&&(layoutFolder||opts.trackCharacters)){
+    if(portraitCache||hasMagi(modelDir)){
+      portraitCache??=new Magi(modelDir,opts)
+      const tracks=portraitCache.store(layoutFolder||story.where,id,layoutNpu).get()
+      if(tracks?.panels?.length)panelOrder(det.blocks,tracks.panels)
+      if(!layoutFolder)current.tracks=tracks
+    }
+  }
   // Recovered display captions were appended after all dialogue by the detector.
   if(!story.reviews.has(id)){
     for(const caption of det.blocks.filter(b=>b.banner)){
@@ -305,8 +336,17 @@ async function finish(current,next,bench=false){
   }
   if(!current.drafted){
     const context={history,notes:story.notes,next:coming}
+    if(opts.profile==='fast'){
+      if(opts.history){
+        const refs=story.eventReferences(id,blocks)
+        if(Object.keys(refs).length)context.eventRefs=refs
+      }
+      const roles=bubbleRoles(blocks,{...story.spellings,...search?.match?.names,...story.names,...story.glossary})
+      if(Object.keys(roles).length)context.roles=roles
+    }
+    const terms={...addressTerms(blocks,story.spellings),...story.glossary}
     const draft=!bench&&!arg.fresh&&opts.profile==='fast'&&cache(story.where,'translation',
-      ['fast-page-v1',!!opts.instant,id,blocks,story.glossary,opts.history,context,opts.gpu,opts.adapter],
+      ['fast-page-v2',!!opts.instant,id,blocks,terms,opts.history,context,opts.gpu,opts.adapter],
       ['models/'+MODELS.fast])
     const saved=draft&&draft.get()
     if(saved){
@@ -314,7 +354,7 @@ async function finish(current,next,bench=false){
       current.info={model:'Cached draft',profile:opts.profile}
     }else{
       if(blocks.some(b=>!b.extra&&!b.approved&&japanese(b.jp)))warmFast()
-      await tx.translate(blocks,story.glossary,opts.history,context)
+      await tx.translate(blocks,terms,opts.history,context)
       // Intentional skips such as standalone punctuation are complete.
       // Keep genuine generation failures eligible for a new translation.
       if(draft&&blocks.every(b=>(b.on&&b.en)||b.extra||b.flags.some(f=>
@@ -339,13 +379,14 @@ async function finish(current,next,bench=false){
     // ReviewSession waits for the model's confirmed history reset.
     // A fixed delay here only stalls the next page.
     checkReader()
-    scene=await review(page,blocks,story,id,{...opts,gpuLayers:layers,session,portraitCount:current.cast?.length||0},blocks.some(b=>!b.extra&&/[ぁ-龯]/.test(b.jp))?coming:[]);
+    const roles=bubbleRoles(blocks,{...search?.match?.names,...story.names,...story.glossary},current.tracks,current.cast)
+    scene=await review(page,blocks,story,id,{...opts,gpuLayers:layers,session,portraitCount:current.cast?.length||0,roles},blocks.some(b=>!b.extra&&/[ぁ-龯]/.test(b.jp))?coming:[]);
     scene.requestedLayers=layers;scene.reviewThreads=session.threads;scene.reviewDevice=session.layers?session.device:'CPU';scene.runtime=reviewerFile(opts);
     guardReviewOrder(blocks,known,story.glossary);
     checkAppearance(page,blocks,scene,known);
     checkAttribution(blocks,scene,known);
   }
-  const savedTracks=!opts.review&&portraitCache?.store(story.where,id).get()
+  const savedTracks=!opts.review&&opts.trackCharacters&&(Object.hasOwn(current,'tracks')?current.tracks:portraitCache?.store(story.where,id).get())
   if(savedTracks){
     current.tracks=savedTracks
     current.chapter=path.dirname(files[0])
@@ -377,7 +418,7 @@ async function finish(current,next,bench=false){
     current.webTerms=catalogTerms(search.match,blocks,names,story.reviews.get(id),current.references,queueSingleChapter?confirmedSpelling:undefined)
   }
   normalizeSurnames(blocks,names,search?.match?.names,earlier);
-  if(opts.instant&&opts.history&&story.references?.length)alignDialogue(blocks,story.references,{...search?.match?.names,...names})
+  if(opts.history)alignDialogue(blocks,story.references,{...search?.match?.names,...names},earlier,story.spellings)
   effects(blocks,story.fx,opts);
   const cropStats={calls:0,reused:0,skipped:0}
   const effectOptions={...opts,visionEngine:vision,tracks:current.tracks,cropStats,
@@ -448,7 +489,18 @@ async function finish(current,next,bench=false){
   }
 
   console.log(' ',blocks.filter(b=>b.on).length,'lettered,',needs,'marked for review.',JSON.stringify(report));
-  if(overlay&&process.connected)process.send({name,png,...opts.instant&&opts.history&&{evidence:evidence(id,blocks)}})
+  if(overlay&&process.connected){
+    const saved=opts.history&&evidence(id,blocks)
+    // The parent records each page in order. Reflect those same names
+    // before translating another page already admitted to this batch.
+    if(saved&&story.batchNames)for(const [kana,word] of pageNames(saved))story.spellings[kana]??=word
+    process.send({name,png,...saved&&{evidence:saved},
+      ...calibration&&{audit:{
+        complete:!!current.tracks&&!current.trackError,
+        people:(current.tracks?.people||[]).map(({x,y,w,h})=>[x,y,w,h]),
+        lines:blocks.map(({jp,en,on,x,y,w,h,speaker,speakerId,addressee})=>[jp,en,on,x,y,w,h,speaker,speakerId,addressee])
+      }}})
+  }
   return report;
 }
 function unprocessed(queue){
@@ -466,8 +518,8 @@ function unprocessed(queue){
     }catch{return true;}
   });
 }
-function warmRepair(count){
-  if(count<4||!vision.parallelPaint||vision.process||os.freemem()<8*1024**3)return
+function warmRepair(){
+  if(!vision.parallelPaint||vision.process||os.freemem()<8*1024**3)return
   try{
     vision.process=new RepairProcess(vision)
     vision.process.warm()
@@ -511,7 +563,10 @@ async function processChapter(queue){
       let kept=0,stream,keepRepair=false,painter=Promise.resolve()
       const dir=fs.mkdtempSync(path.join(story.where,'.draft-')),job=path.join(dir,'batch.json');
       try{
-        const free=probe(opts)?.free||0;
+        const device=probe(opts)
+        const free=device?.free||0
+        if(cursor===0&&opts.gpu!=='cpu'&&gpuRoom(device,opts.gpuMemoryPercent)>0)
+          prepareReviewHeader(modelDir)
         const draftOpts={...opts};
         const config={modelDir,opts:draftOpts,glossary:story.glossary}
         const parallel={...opts,threads:opts.shared,repairThreads:Math.min(opts.repairThreads,opts.threadBudget-opts.shared)}
@@ -529,15 +584,23 @@ async function processChapter(queue){
           vision.opts={...opts,threads:Math.min(opts.threads,slots),ocrThreads:slots}
           draftOpts.threads=allocation.draft
           writeJSON(job,config)
+          const share=overlay&&opts.npuPortraits&&workers===1
+          if(residentTracker&&(!share||residentTracker.opts.trackingThreads!==allocation.tracking)){
+            await residentTracker.close()
+            residentTracker=null
+          }
           if(workers){
             prepareCrop(modelDir)
-            for(let i=0;i<workers;i++)trackers.push(draftStream(here('lib','track-stream.mjs'),job))
+            if(share){
+              residentTracker??=new Magi(modelDir,draftOpts)
+              trackers.push(portraitStream(residentTracker,story.where))
+            }else for(let i=0;i<workers;i++)trackers.push(draftStream(here('lib','track-stream.mjs'),job))
           }
           stream=draftStream(script,job)
         }
         const enqueue=(p,next)=>{
           const {id,det}=p
-          const item={blocks:det.blocks,...stream&&{terms:story.glossary},scene:{
+          const item={blocks:det.blocks,terms:{...addressTerms(det.blocks,story.spellings),...story.glossary},scene:{
             history:opts.history?story.history(id,det.blocks):[],notes:story.notes,
             next:opts.nextPage?next?.det.blocks.filter(b=>!b.extra&&!b.catalogCredit&&!b.catalogHeading&&b.creditParent==null&&b.jp).slice(0,6).map(b=>b.jp):[]
           }}
@@ -547,6 +610,7 @@ async function processChapter(queue){
         // A mask is 4 MiB. Spill excess masks losslessly instead of
         // restarting both large models halfway through an ordinary chapter.
         const maskBudget=(os.freemem()>=10*1024**3?128:64)*1024**2
+        let pixelBudget=os.freemem()>8*1024**3?32*1024**2:0
         const groupLimit=Math.min(128,queue.length)
         const seen=new Set()
         let disk=0
@@ -577,7 +641,10 @@ async function processChapter(queue){
             disk-=mask.byteLength
             p.det.seg=null
           }else kept+=mask.byteLength
-          p.page=null
+          // Keep small reader batches decoded within a fixed pixel budget.
+          const bytes=p.page.width*p.page.height*4
+          if(overlay&&bytes<=pixelBudget)pixelBudget-=bytes
+          else p.page=null
           if(opts.nextPage&&group.length)enqueue(group.at(-1),p)
           group.push(p)
           if(!opts.nextPage)enqueue(p)
@@ -621,6 +688,7 @@ async function processChapter(queue){
         }
         const tracking=performance.now()
         if(!tracked)anchors=await trackGroup(group)
+        if(!retain&&residentTracker){await residentTracker.close();residentTracker=null}
         console.log('Prepared',group.length,'pages in',seconds(phaseStart),'sec. Tracking workers:',trackers.length)
         for(const p of group)if(p.tracks){
           if(!story.reviews.has(p.id))panelOrder(p.det.blocks,p.tracks.panels)
@@ -649,7 +717,8 @@ async function processChapter(queue){
             fs.unlinkSync(p.maskFile)
             p.maskFile=null
           }
-          p.page=await makePage(p.files);
+          p.page??=await makePage(p.files);
+          p.scheduled=true
           p.times.reload=seconds(reload);
 
           if(overlap&&p.page.width*p.page.height<=8e6){
@@ -660,11 +729,11 @@ async function processChapter(queue){
           }
         };
         for(const [i,p] of group.entries()){
-          if(!p.page)await schedule(p);
+          if(!p.scheduled)await schedule(p);
           if(overlap&&p.paint){
             const ahead=os.freemem()>8*1024**3?3:1
             for(const q of group.slice(i+1,i+1+ahead)){
-              if(!q.page)await schedule(q)
+              if(!q.scheduled)await schedule(q)
               if(!q.paint)break
             }
           }
@@ -705,7 +774,10 @@ async function servePages(){
   const {on}=await import('node:events')
   if(!process.connected)return
   const requests=on(process,'message',{close:['disconnect']})
-  if(process.env.RAPHAEL_WAIT_READY)process.send({ready:true})
+  // Only one image is prepared ahead. A longer queue lets that overlap
+  // continue across more pages without loading extra models.
+  const windowSize=vision.prefetchOCR&&os.freemem()>=8*1024**3?4:2
+  if(process.env.RAPHAEL_WAIT_READY)process.send({ready:true,prefetchOCR:vision.prefetchOCR,windowSize,npuPortraits:opts.npuPortraits,calibrationInfo})
   for await(const [files] of requests){
     try{
       checkReader()
@@ -715,18 +787,21 @@ async function servePages(){
         if(path.dirname(folder)!==library||!/^web-[a-f0-9]{32}$/.test(book))throw Error('Invalid reader folder')
         if(book!==opts.book){
           // Reuse model weights only. Reset both linguistic and visual memory.
-          if(tx.loading)await tx.loading
-          await tx.seq?.clearHistory()
-          tx.previous=[]
-          tx.responses.clear()
+          await tx.resetChapter()
           recent.length=0
           confirmedSpelling.clear()
           opts.book=book
           story=new Story(library,book,{save:opts.history,reader:true})
         }
       }
-      if(opts.instant)story.references=files.references
-      if(opts.instant&&vision.prefetchOCR&&!tx.loading&&!tx.gen)tx.open().catch(()=>{})
+      layoutFolder=!opts.review&&/^web-[a-f0-9]{32}$/.test(files.layoutBook)?path.join(library,files.layoutBook):undefined
+      layoutNpu=layoutFolder?files.layoutNpu:undefined
+      story.references=files.references
+      story.spellings=files.spellings
+      story.batchNames=!opts.review&&files.length>1&&!!files.spellings&&Number.isFinite(files.ordinal)
+      // Start the reader's single draft model alongside OCR. Synchronous
+      // image operations must not block token generation on the next page.
+      if(vision.prefetchOCR&&tx instanceof Translator)tx=new FastWorker(tx,true)
       await batch(files.map(file=>[file]))
       if(process.connected)process.send({done:true})
     }catch{
@@ -773,7 +848,7 @@ async function start(){
   if(!['quality','fast'].includes(opts.profile)||!['cpu','auto','cuda','vulkan'].includes(opts.gpu)||!['dml','cpu'].includes(opts.vision))throw Error('Check settings.json mode names.');
   if(arg.watch&&(arg.join||args.length||arg.benchmark))throw Error('Watch uses the input folder. Join and Benchmark are separate runs.');
   console.log(appName+' | '+opts.profile+' | '+opts.book+' | '+os.platform()+' '+os.arch()+' | '+os.cpus()[0].model);
-  console.log(nvidia());
+  if(!overlay)console.log(nvidia());
   const bytes=await verify(modelDir,opts.profile,!!arg.verify);
   if(arg.verify&&opts.review&&opts.trackCharacters)await installMagi(modelDir,true);
   if(arg.verify){console.log('Verified',bytes,'model bytes.');return;}
@@ -790,6 +865,15 @@ async function start(){
   configure(opts);
   opts.localCUDA=localCUDA(opts);
   const hardware=refreshHardware(opts);
+  const canTrack=!arg.verify&&!arg['no-cast']&&!arg.cpu&&opts.review&&opts.trackCharacters&&hasMagi(modelDir)
+  // The explicit comparison runs in a private worker, independent of the saved preference.
+  if(calibration)opts.npuPortraits=true
+  if(calibration&&canTrack&&eligible(opts,hardware)){
+    calibrationInfo={hardware,opts:{...opts}}
+    if(calibration==='npu')calibrationInfo.key=await identity(opts,hardware)
+  }
+  const portraits=canTrack&&usePortraits(opts,()=>calibration?
+    calibration==='npu'&&!!calibrationInfo?.key:automatic(opts,hardware))
   opts.gpuName=hardware.gpu?.name;
 
   if(!arg.library&&!arg.input&&!arg.out&&!arg.benchmark){
@@ -803,11 +887,16 @@ async function start(){
   const prefetch=ahead&&opts.overlapDraft!==false&&!arg.benchmark&&opts.vision==='dml'&&opts.threadBudget>=12&&
     opts.localCUDA&&os.freemem()>=(opts.fastMinRamGiB??8)*1024**3&&hardware.freeWithinTargetMiB>=(opts.fastMinVramMiB??6000)
   const slots=prefetch?Math.min(opts.ocrThreads,opts.shared,Math.floor((opts.threadBudget-opts.shared)/2)):0
-  const repair=ahead?Math.min(opts.repairThreads,opts.threadBudget-opts.shared-slots):opts.repairThreads;
+  // When the draft runs on CUDA, leave more of the existing CPU budget
+  // to the repair worker. It processes full resolution tiles on CPU.
+  const draftThreads=prefetch&&!opts.instant&&opts.gpuLayers==='auto'&&slots>=6
+    ?Math.min(opts.shared,Math.max(4,opts.threadBudget-slots-opts.repairThreads)):opts.shared
+  const repair=ahead?Math.min(opts.repairThreads,opts.threadBudget-draftThreads-slots):opts.repairThreads;
   vision=new Vision(modelDir,{...opts,effects:opts.instant||opts.effects,threads:slots||opts.threads,ocrThreads:slots||opts.ocrThreads,repairThreads:repair});
   vision.prefetchOCR=prefetch
   vision.parallelPaint=ahead&&!opts.instant;
-  tx=new Translator(modelDir,ahead?{...opts,threads:opts.shared}:opts);
+  tx=new Translator(modelDir,ahead?{...opts,threads:draftThreads}:opts);
+  opts.npuPortraits=await portraits
   if(overlay)return servePages()
   if(arg.watch)return monitor();
   let queue=jobs();
@@ -851,5 +940,5 @@ async function start(){
 }
 try{await start();}
 catch(e){console.error(appName+':',e.message);if(process.env.MANGA_DEBUG)console.error(e.stack);process.exitCode=1;}
-finally{await portraitCache?.close();await vision?.process?.close();await vision?.close();await tx?.close();}
+finally{await residentTracker?.close();await portraitCache?.close();await vision?.process?.close();await vision?.close();await tx?.close();}
 

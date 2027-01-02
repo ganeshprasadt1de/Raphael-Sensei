@@ -24,6 +24,21 @@ const n=14
 const server=http.createServer(async(req,res)=>{
  const u=new URL(req.url,'http://127.0.0.1:'+port),p=u.pathname
  const json=o=>{res.setHeader('content-type','application/json');res.end(JSON.stringify(o))}
+ if(p==='/api/overlay/read'&&fault==='read'){
+   fault='';req.resume();res.writeHead(503);res.end();return
+ }
+ if(process.env.TEST_LIBRARY_PORT&&['/api/overlay/read','/api/overlay/connect','/api/overlay/info'].includes(p)){
+   const chunks=[];for await(const data of req)chunks.push(data)
+   const body=Buffer.concat(chunks)
+   const target=Number(process.env.TEST_LIBRARY_PORT)
+   const send=http.request({hostname:'127.0.0.1',port:target,path:p,method:req.method,
+     headers:{...req.headers,host:'127.0.0.1:'+target}},reply=>{
+       if(reply.statusCode===200&&p.endsWith('/read'))reads.push(JSON.parse(body))
+       res.writeHead(reply.statusCode,reply.headers);reply.pipe(res)
+     })
+   send.on('error',()=>{res.writeHead(503);res.end()})
+   send.end(body);return
+ }
  if(p==='/api/overlay/connect')return json({key:'a'.repeat(32)})
  if(p==='/api/overlay/info')return json({api:1,version:'test',limits:{}})
  if(p==='/api/overlay/read'){
@@ -79,6 +94,57 @@ try{for(const brand of browsers){
  await popup.evaluate(()=>document.querySelector('#start').click())
  await until(s=>s?.ready===n)
  assert.equal(posts.length,n)
+ assert.match((await state()).status,/^Visible page translated in \d+(?:\.\d+)? (?:ms|s)$/)
+ if(process.env.READER_FINISH){
+   // A missing horizontal banner is not a reader page.
+   await tab.evaluate(()=>{
+     const banner=new Image()
+     banner.style.cssText='width:450px;height:40px'
+     banner.src='/missing-banner'
+     document.body.append(banner)
+     const style=document.createElement('style')
+     style.textContent='.promotion{height:60px}'
+     document.head.append(style)
+     const other=new Image()
+     other.className='promotion'
+     other.src='/missing-promo'
+     document.body.append(other)
+   })
+   if(process.env.READER_OFFLINE)fault='read'
+   await tab.bringToFront()
+   await tab.mouse.move(150,160)
+   await tab.mouse.wheel(0,20000)
+   await wait(1600)
+   assert.equal(reads.length,0,'Jump to end')
+   await tab.mouse.wheel(0,-20000)
+   await tab.waitForFunction(()=>scrollY===0)
+   // Read continuously, then follow the next link as soon as it appears.
+   for(let i=0;i<15;i++){await tab.mouse.wheel(0,575);await wait(330)}
+   await tab.locator('a').first().click()
+   await until(s=>s?.ready===n)
+   if(process.env.READER_OFFLINE){
+     assert.equal(fault,'','The first save must hit the interruption')
+     await popup.reload()
+     await popup.waitForFunction(()=>document.querySelector('#badge').textContent==='Local',null,{polling:100})
+     await wait(500)
+   }
+   assert.equal(reads.length,1,'Next chapter must retain the completed read')
+   assert.deepEqual(reads[0],{series:'My Series',chapter:'1',site:'127.0.0.1'})
+   assert.equal(await sw.evaluate(async()=>!!(await chrome.storage.local.get('pendingReads')).pendingReads),false)
+   await tab.mouse.move(150,160)
+   for(let i=0;i<9;i++){await tab.mouse.wheel(0,575);await wait(330)}
+   assert.equal(reads.length,1,'Partial progress must not update last read')
+   const away=await ctx.newPage()
+   await away.bringToFront()
+   await wait(300)
+   await tab.bringToFront()
+   for(let i=0;i<6;i++){await tab.mouse.wheel(0,575);await wait(330)}
+   await tab.locator('a').first().click()
+   await until(s=>s?.ready===n)
+   assert.deepEqual(reads.map(r=>r.chapter),['1','2'],'Switching tabs must retain progress')
+   console.log(brand,'chapter transition passed')
+   continue
+ }
  if(process.env.READER_ACTIVITY){
    reads.length=0
    await (await ctx.newCDPSession(tab)).send('Emulation.setFocusEmulationEnabled',{enabled:false})

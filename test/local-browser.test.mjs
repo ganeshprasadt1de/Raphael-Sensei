@@ -4,24 +4,33 @@ import {spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {readFileSync} from 'node:fs'
 import {createHash} from 'node:crypto'
-import {setTimeout as delay} from 'node:timers/promises'
 
 test('desktop browser service accepts only the packaged reader and isolates the library',async()=>{
  const source=readFileSync('extension/build.mjs','utf8')
  const publicKey=Buffer.from(source.match(/key:'([^']+)'/)[1],'base64')
  const id=createHash('sha256').update(publicKey).digest('hex').slice(0,32).replace(/./g,x=>String.fromCharCode(97+parseInt(x,16)))
  const origin='chrome-extension://'+id
- const child=spawn(process.execPath,['lib/phone.mjs','--browser'],{windowsHide:true})
+ // Let Windows reserve a private port for this child. Never pair with a
+ // desktop service that happened to be running before the test.
+ const bootstrap=`
+   import {Server} from 'node:http'
+   const listen=Server.prototype.listen
+   Server.prototype.listen=function(port,host,...rest){
+     if(port!==47836||host!=='127.0.0.1')throw Error('Unexpected browser listener')
+     this.once('listening',()=>process.send(this.address().port))
+     return listen.call(this,0,host,...rest)
+   }
+ `
+ const child=spawn(process.execPath,['--import','data:text/javascript,'+encodeURIComponent(bootstrap),'lib/phone.mjs','--browser'],
+   {windowsHide:true,stdio:['pipe','pipe','pipe','ipc']})
  const exit=once(child,'exit')
- const base='http://127.0.0.1:47836'
+ const port=await Promise.race([once(child,'message').then(([port])=>port),exit.then(()=>{throw Error('Reader stopped before listening')})])
+ child.disconnect()
+ const base='http://127.0.0.1:'+port
  const headers={origin,'X-Raphael-Reader':'1'}
  const connect=hdr=>fetch(base+'/api/overlay/connect',{method:'POST',headers:hdr})
  try{
-   let res
-   for(let i=0;i<60&&!res;i++){
-     if(child.exitCode!==null)throw Error('Close the running desktop service before this test')
-     try{res=await connect(headers)}catch{await delay(50)}
-   }
+   const res=await connect(headers)
    assert.equal(res.status,200)
    const {key}=await res.json()
    assert.match(key,/^[\w-]{32}$/)

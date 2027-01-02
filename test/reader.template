@@ -1,0 +1,30 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chapter 422</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#17191b;color:#f5f6f7;font:16px system-ui}
+header{position:sticky;top:0;background:#202428;padding:10px;display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap}
+select,button,a{font:inherit;background:#363c41;border:1px solid #5b656c;padding:6px 12px;color:white;border-radius:6px;text-decoration:none;cursor:pointer}
+button:disabled{opacity:.45}img{display:block;max-width:100%;margin:auto;height:auto;cursor:zoom-in}img.fit{max-height:calc(100dvh - 60px)}img:not(.fit){cursor:zoom-out}
+</style>
+<header><button id="prev">Previous</button><span id="num"></span><button id="next">Next</button>
+<select aria-label="Edition" id="mode"><option value="two">Independent translation</option><option value="one">Original</option><option value="auto">Automatic translation</option></select>
+<a id="edit" hidden>Open editor</a></header>
+<img id="sheet" class="fit" alt="Manga page">
+<script>
+const pages=/*PAGES*/;let i=0
+const [prev,num,next,mode,edit,sheet]=['prev','num','next','mode','edit','sheet'].map(s=>document.getElementById(s))
+function show(step=0){
+ i=Math.min(pages.length-1,Math.max(0,i+step))
+ const p=pages[i]
+ prev.disabled=!i;next.disabled=i===pages.length-1
+ mode.options[2].disabled=!p.auto
+ if(!p[mode.value])mode.value='two'
+ sheet.src=p[mode.value];sheet.alt='Page '+(i+1)
+ num.textContent=(i+1)+' / '+pages.length
+ edit.hidden=!p.editor||mode.value!=='auto';edit.href=p.editor||'#'
+ window.scrollTo(0,0)
+}
+prev.onclick=()=>show(-1);next.onclick=()=>show(1);mode.onchange=()=>show()
+sheet.onclick=()=>sheet.classList.toggle('fit')
+document.onkeydown=e=>{if(e.target===mode)return;if(e.key==='ArrowRight')show(1);if(e.key==='ArrowLeft')show(-1)}
+show()
+</script></html>

@@ -198,3 +198,14 @@ test('a numbered badge stays outside a verified title and disagreement preserves
    assert.equal(b.x>100,agree)
  }
 })
+test('Instant keeps compact printed headings eligible for the second OCR check',()=>{
+ const page=createCanvas(1000,1400),g=page.getContext('2d')
+ const b={x:100,y:100,w:300,h:75,extra:true}
+ g.fillStyle='white';g.fillRect(0,0,page.width,page.height)
+ assert.equal(horizontalCaption(page,b),false)
+ g.fillStyle='black'
+ for(let x=100;x<400;x+=50)g.fillRect(x,115,16,45)
+ assert.equal(horizontalCaption(page,b),true)
+ assert.equal(horizontalCaption(page,{...b,w:120}),false)
+ assert.equal(horizontalCaption(page,{...b,h:20,w:80}),false)
+})

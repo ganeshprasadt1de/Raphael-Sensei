@@ -176,14 +176,16 @@ async function localConfig(){
    const config={link,local:true,version:info.version,limits:info.limits}
    if(!(await api.storage.local.get('autoLocal')).autoLocal)throw Error('Disconnected.')
    await api.storage.session.set({config})
+   void syncReads().catch(()=>{})
    for(const session of sessions.values())session.offline=false
    return info
  }catch{throw Error('Open Raphael Sensei 1.0.1 or later on this computer.')}
 }
-async function request(link,suffix,body){
+async function request(link,suffix,body,readAt){
  const u=endpoint(link)
  const r=await fetch(u.origin+'/api/overlay'+suffix,{method:body?'POST':'GET',body,
-   headers:{...u.origin===localBase&&{'X-Raphael-Reader':'1'},Authorization:'Bearer '+u.hash.slice(1)},credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(24000)})
+   headers:{...u.origin===localBase&&{'X-Raphael-Reader':'1'},...readAt&&{'X-Raphael-Read-At':String(readAt)},
+     Authorization:'Bearer '+u.hash.slice(1)},credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(24000)})
  if(!r.ok){
    if(r.status===401&&u.origin===localBase)throw Object.assign(Error('Desktop session expired.'),{expired:true})
    throw Error((await r.json()).error||'Check Phone sharing.')
@@ -292,7 +294,7 @@ async function submit(msg,sender,prior,admitted){
  }
  if(blob.size>16777216)throw Error('Page exceeds 16 MiB.')
  const sum=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer())
- const key=[tab,scope,JSON.stringify(['jmdict-v3-lettering2-reading5',api.runtime.getManifest().version,config.version,series,mode,lettering,effects,Array.from(new Uint8Array(sum))])]
+ const key=[tab,scope,JSON.stringify(['jmdict-v3-lettering2-reading12',api.runtime.getManifest().version,config.version,series,mode,lettering,effects,Array.from(new Uint8Array(sum))])]
  const token=JSON.stringify(key)
  const cached=await result((await store()).get(key))
  if(cached){
@@ -357,8 +359,54 @@ async function submit(msg,sender,prior,admitted){
  if(msg.ahead)return {stored:true}
  return {image:await encode(reply.output),ms:reply.ms,queued:reply.queued}
 }
+// A page may unload before the desktop acknowledges the last panel.
+// Serialize writes across tabs. Keep manual pairing data in session storage.
+function validRead({series,site,chapter}={}){
+ return typeof series==='string'&&series.trim().length>0&&series.normalize('NFC').trim().length<=120&&
+   !/[\x00-\x1f]/.test(series.trim())&&typeof site==='string'&&/^[a-z0-9.-]{1,253}$/i.test(site)&&
+   typeof chapter==='string'&&chapterPattern.test(chapter)
+}
+let readingWrites=Promise.resolve()
+function syncReads(entry){
+ const readAt=Date.now()
+ const write=readingWrites.then(async()=>{
+   const {config}=await api.storage.session.get('config')
+   const {prefs,autoLocal}=await api.storage.local.get(['prefs','autoLocal'])
+   if(prefs?.track===false){
+     await Promise.all([api.storage.session.remove('pendingReads'),api.storage.local.remove('pendingReads')])
+     return {ok:false}
+   }
+   if(!config&&!autoLocal)return {ok:false}
+   const local=config?config.local:autoLocal
+   const storage=local?api.storage.local:api.storage.session
+   const target=local?'local':await scopeFor('paired',config.link)
+   const {pendingReads=[]}=await storage.get('pendingReads')
+   const queue=pendingReads.filter(r=>r.target===target&&validRead(r.entry))
+   if(entry){
+     if(!validRead(entry))return {ok:false}
+     queue.push({target,entry,readAt})
+     await storage.set({pendingReads:queue})
+   }else if(!queue.length&&pendingReads.length)await storage.remove('pendingReads')
+   if(!config)return {ok:true,pending:true}
+   while(queue.length){
+     try{await request(config.link,'/read',JSON.stringify(queue[0].entry),queue[0].readAt)}
+     catch{return {ok:true,pending:true}}
+     queue.shift()
+     if(queue.length)await storage.set({pendingReads:queue})
+     else await storage.remove('pendingReads')
+   }
+   return {ok:true}
+ })
+ readingWrites=write.catch(()=>{})
+ return write
+}
+api.storage.onChanged?.addListener((changes,area)=>{
+ if(area==='local'&&changes.prefs?.newValue?.track===false)void syncReads().catch(()=>{})
+})
+const chapterPattern=/^\d{1,9}(?:\.\d{1,8})?$/
 function chapterNumber(url){
- return url.pathname.match(/(?:^|[/_.-])(?:chapter|ch)[/_.-]+(\d+(?:\.\d+)?)(?:\.html?)?\/?$/i)?.[1]??url.searchParams.get('chapter')??url.searchParams.get('ch')
+ const chapter=url.pathname.match(/(?:^|[/_.-])(?:chapter|ch)[/_.-]+(\d+(?:\.\d+)?)(?:\.html?)?\/?$/i)?.[1]??url.searchParams.get('chapter')??url.searchParams.get('ch')
+ return chapterPattern.test(chapter)?chapter:null
 }
 async function handle(msg,sender){
  if(sender.tab&&msg.kind==='bookmark'){
@@ -377,10 +425,8 @@ async function handle(msg,sender){
    const plan=await readPlan(sender.tab.id)
    const {prefs}=await api.storage.local.get('prefs')
    if(sender.tab.incognito||prefs?.track===false||!plan||plan.paused||plan.origin!==url.origin||
-      plan.routes[0]!==msg.chapter||routeOf(url)!==msg.chapter||!chapter||!plan.options.series)return {ok:true}
-   const {config}=await api.storage.session.get('config')
-   await request(config.link,'/read',JSON.stringify({series:plan.options.series,chapter,site:url.hostname}))
-   return {ok:true}
+      plan.routes[0]!==msg.chapter||routeOf(url)!==msg.chapter||!chapter||!plan.options.series)return {ok:false}
+   return syncReads({series:plan.options.series,chapter,site:url.hostname})
  }
  if(sender.tab&&msg.kind==='leave'){await forget(sender.tab.id);return {ok:true}}
  if(sender.tab&&msg.kind==='ahead')return extend(msg,sender)
@@ -402,6 +448,7 @@ async function handle(msg,sender){
      const session=currentSession(tab)
      session.ready=configure(msg,sender,session)
      await session.ready
+     void syncReads().catch(()=>{})
    }
    return {ok:true}
  }
@@ -417,6 +464,7 @@ async function handle(msg,sender){
    const info=await (await request(msg.link,'/info')).json()
    if(info.api!==1)throw Error('Update the desktop app.')
    await api.storage.session.set({config:{link:msg.link,version:info.version,limits:info.limits}})
+   void syncReads().catch(()=>{})
    return info
  }
  if(msg.kind==='clear'){prepared.clear();await result((await store()).clear());return {ok:true}}

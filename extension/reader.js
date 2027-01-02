@@ -6,7 +6,11 @@
  const paused=()=>document.hidden&&options?.background===false
  function visibility(){
    if(!options)return
-   if(document.hidden){began=finishSince=0;savePosition()}
+   if(document.hidden){
+     if(began)visibleTime+=performance.now()-began
+     began=0
+     savePosition()
+   }
    if(paused())return
    queued=false
    scan()
@@ -50,7 +54,7 @@
  }
  function progress(node,item){
    const r=node.getBoundingClientRect()
-   const visible=!original&&(item.state==='working'||!item.state&&item.near)&&r.bottom>0&&r.top<innerHeight
+   const visible=!original&&(item.state==='working'||!grant&&!item.state&&item.near)&&r.bottom>0&&r.top<innerHeight
    if(!visible){item.badge?.remove();item.badge=null;return}
    if(!item.badge){
      const el=document.createElement('div')
@@ -78,7 +82,7 @@
  }
  // A bookmark stores a contiguous reading position in page units. It is
  // independent of image cache eviction, zoom, window height and mode.
- let finishSince=0,began=0,moved=false,reported=false,retryRead=0
+ let began=0,visibleTime=0,moved=false,reported=false,retryRead=0
  let bookmark='',through=0,startedAt=0,resumeAt=0,savedAt=0,dirty=false,loaded=false
  function savePosition(){
    if(!dirty||!bookmark||reported||!options?.series||!moved)return
@@ -87,7 +91,7 @@
  }
  function resetReading(){
    bookmark='';through=startedAt=resumeAt=savedAt=0;dirty=loaded=false
-   finishSince=began=retryRead=0;moved=reported=false
+   began=visibleTime=retryRead=0;moved=reported=false
  }
  async function loadPosition(){
    const turn=epoch
@@ -135,17 +139,23 @@
      const {r}=pages[i]
      const from=Math.max(0,-r.top/r.height)
      if(r.top>=innerHeight||r.bottom<=0||i+from>through+.08)break
-     through=Math.max(through,i+Math.min(1,(innerHeight-r.top)/r.height))
+     through=Math.max(through,i+(r.bottom<=innerHeight+2?1:(innerHeight-r.top)/r.height))
    }
    if(through>before&&moved){dirty=true;resumeAt=0}
    if(dirty&&now-savedAt>900)savePosition()
    const last=pages.at(-1).r.bottom
-   if(through!==count||!moved||last>innerHeight+2||last<0||now-began<Math.max(2000,(count-startedAt)*300)){
-     finishSince=0;return
-   }
-   if(!finishSince)finishSince=now
-   if(now-finishSince<1000||now<retryRead)return
-   if([...document.images].some(img=>!img.closest(excluded)&&img.width>=280&&(!img.complete||!img.naturalWidth)))return
+   // Hand completion to the background worker while the reader is still
+   // here. The next link can unload the page on the very next event.
+   if(through!==count||!moved||last>innerHeight+2||last<0||now<retryRead||
+      visibleTime+now-began<Math.max(2000,(count-startedAt)*300))return
+   if([...document.images].some(img=>{
+     if(img.complete&&img.naturalWidth||img.closest(excluded))return false
+     const rect=img.getBoundingClientRect()
+     // Unloaded pages can collapse to the broken image icon. A sibling
+     // of the other pages must resolve before we can call the chapter read.
+     return inReaderColumn(img,rect)&&(rect.height>=165||!rect.height||
+       pages.some(({node})=>node.parentElement===img.parentElement))
+   }))return
    const turn=epoch,key=bookmark
    reported=true
    api.runtime.sendMessage({kind:'read',chapter}).then(r=>{
@@ -185,6 +195,7 @@
    })
  }
  function visibleStatus(){
+   if(grant)return 'Waiting for image access.'
    let current,best=0
    for(const [node,item] of items){
      if(!item.near)continue
@@ -196,13 +207,15 @@
    if(current.state==='working')return 'Translating…'
    return current.message||'Queued'
  }
+ function inReaderColumn(node,rect){
+   return rect.width>=Math.min(260,innerWidth*.58)&&rect.right>0&&rect.left<innerWidth&&getComputedStyle(node).visibility==='visible'
+ }
  function candidate(node){
    if(node.localName==='img'&&(!node.complete||!node.naturalWidth))return false
    if(node.closest('nav,aside,header,footer,[role="banner"],[role="advertisement"],[hidden]'))return false
    const w=node.naturalWidth||node.width,h=node.naturalHeight||node.height
    const rect=node.getBoundingClientRect()
-   return w>=280&&h>=300&&h/w>=.55&&rect.width>=Math.min(260,innerWidth*.58)&&rect.height>=165&&
-     rect.right>0&&rect.left<innerWidth&&getComputedStyle(node).visibility==='visible'
+   return w>=280&&h>=300&&h/w>=.55&&rect.height>=165&&inReaderColumn(node,rect)
  }
  function position(node,item){
    const el=item.host
@@ -388,9 +401,8 @@
        const response=await fetch(url,{mode:'same-origin',credentials:'same-origin',redirect:'error',signal:preview.signal})
        if(!response.ok&&response.status<500&&response.status!==408){progressAhead='Chapter unavailable ('+response.status+')';return}
        if(!response.ok||!response.headers.get('content-type')?.includes('text/html'))throw Error()
-       const template=document.createElement('template')
-       template.innerHTML=await response.text()
-       const doc=template.content
+       // Inspect chapter metadata in a separate document. Never insert its nodes into the reader.
+       const doc=new DOMParser().parseFromString(await response.text(),'text/html')
        if(!active())return
        const sources=new Map()
        for(const el of doc.querySelectorAll('img')){
@@ -485,7 +497,11 @@
  let capturing=false
  async function pump(){
    if(!options||capturing||grant||paused())return
-   const capacity=options.mode==='quality'?4:options.mode==='instant'?3:1
+   // Let Fast prepare the next image while the current one translates.
+   // The background script admits pages in order.
+   // Keep up to five Quality pages queued behind the current page.
+   // Each new group prepares the draft and visual models again.
+   const capacity=(options.mode==='quality'?4:3)+(globalThis.navigator?.deviceMemory>=8?2:0)
    if(running>capacity)return
    const next=[...items].filter(([node,v])=>{
      if(v.state)return false
@@ -512,13 +528,13 @@
      let payload
      try{payload=await page(node)}finally{if(turn===epoch)capturing=false}
      if(!valid())return
-     const position=options.mode!=='fast'?Math.round(node.getBoundingClientRect().top+window.scrollY):undefined
+     const position=Math.round(node.getBoundingClientRect().top+window.scrollY)
      const request=api.runtime.sendMessage({kind:'page',options,chapter,position,...payload})
      void pump()
      const reply=await request
      if(!valid())return
      if(reply.offline){item.state='offline';item.message='Waiting for Raphael Sensei…';return}
-     if(reply.grant){grant=reply.grant;throw Error('Allow the image host in the extension.')}
+     if(reply.grant){grant=reply.grant;item.state='permission';return}
      if(reply.empty){item.state='empty';item.message='No Japanese text translated.';return}
      if(reply.error)throw Error(reply.error)
      const pic=new Image()
@@ -535,8 +551,11 @@
      item.host=host;item.picture=pic;item.state='ready'
      host.style.cssText="position:absolute;display:none"
      align()
-     item.done=true;item.message=(reply.cached?'Cached':'Translated')+' in '+Math.round(performance.now()-t)+' ms'
-     if(reply.queued>=1000)item.message+=' ('+(reply.queued/1000).toFixed(1)+' s queued)'
+     const elapsed=performance.now()-t
+     const duration=elapsed<1000?Math.round(elapsed)+' ms':(elapsed/1000).toFixed(1)+' s'
+     item.done=true
+     item.message=(reply.cached?'Visible page from cache in ':'Visible page translated in ')+duration
+     if(reply.queued>=1000)item.message+=' (includes '+(reply.queued/1000).toFixed(1)+' s queued)'
    }catch(e){if(valid()){item.state='error';item.message=e.message}}
    finally{if(turn===epoch){running--;update();void pump()}}
  }
