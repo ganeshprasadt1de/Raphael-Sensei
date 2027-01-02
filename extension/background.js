@@ -544,10 +544,18 @@ function chapterNumber(url){
 async function positionKey(url,series){
  return 'position:'+await scopeFor(url.origin,JSON.stringify([series,chapterNumber(url),url.pathname]))
 }
+function readingPage(sender,chapter){
+ // Firefox keeps the original document URL after a chapter menu changes
+ // history. The top level tab has the current route.
+ if(sender.tab.incognito||sender.frameId>0)return
+ const url=new URL(sender.tab.url||sender.url)
+ if(sender.url&&new URL(sender.url).origin!==url.origin)return
+ if(routeOf(url)===chapter&&chapterNumber(url))return url
+}
 async function handle(msg,sender){
  if(sender.tab&&msg.kind==='bookmark'){
-   const url=new URL(sender.url||sender.tab.url)
-   if(sender.tab.incognito||!chapterNumber(url)||routeOf(url)!==msg.chapter||!msg.series)return {}
+   const url=readingPage(sender,msg.chapter)
+   if(!url||!msg.series)return {}
    const key=await positionKey(url,msg.series)
    const data=await api.storage.local.get(null)
    const old=Object.keys(data).filter(k=>k.startsWith('position:')&&k!==key)
@@ -556,11 +564,12 @@ async function handle(msg,sender){
    return {key,through:data[key]?.through}
  }
  if(sender.tab&&msg.kind==='read'){
-   const url=new URL(sender.url||sender.tab.url)
+   const url=readingPage(sender,msg.chapter)
+   if(!url)return {ok:false}
    const chapter=chapterNumber(url)
    const plan=await readPlan(sender.tab.id)
-   if(sender.tab.incognito||!plan||plan.paused||plan.origin!==url.origin||
-      plan.routes[0]!==msg.chapter||routeOf(url)!==msg.chapter||!chapter||!plan.options.series)return {ok:false}
+   if(!plan||plan.paused||plan.origin!==url.origin||
+      plan.routes[0]!==msg.chapter||!plan.options.series)return {ok:false}
    return syncReads({series:plan.options.series,chapter,site:url.hostname,...msg.revisit===true&&{revisit:true}},msg.revisit?null:await positionKey(url,plan.options.series))
  }
  if(sender.tab&&msg.kind==='leave'){await forget(sender.tab.id);return {ok:true}}

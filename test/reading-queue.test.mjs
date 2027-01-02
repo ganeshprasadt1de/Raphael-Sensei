@@ -3,6 +3,37 @@ import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import fs from 'node:fs'
 
+test('a same document chapter change uses the current tab for bookmarks and reads',async()=>{
+ const state={},saved=[],origin='https://example.org',first='/series/a/chapter/2',next='/series/a/chapter/10'
+ const sender={url:origin+first,frameId:0,tab:{id:3,url:origin+next}}
+ const session={config:{local:true,revisit:true,link:'http://127.0.0.1:47836/#'+'a'.repeat(32)},
+   'reading:3':{origin,routes:[next],options:{series:'Series'}}}
+ const browser={runtime:{onMessage:{addListener(){}}},tabs:{onRemoved:{addListener(){}}},
+   storage:{local:{get:async()=>state,set:async data=>Object.assign(state,data),remove:async key=>delete state[key]},
+     session:{get:async()=>session}}}
+ const env=vm.createContext({browser,URL,crypto,TextEncoder,indexedDB:{open:()=>({})},AbortSignal,fetch:async(url,init)=>{
+   saved.push(JSON.parse(init.body));return Response.json({ok:true})
+ }})
+ vm.runInContext(fs.readFileSync('extension/background.js','utf8'),env)
+ const bookmark=chapter=>env.handle({kind:'bookmark',chapter,series:'Series'},sender)
+ const read=(chapter,revisit=false)=>env.handle({kind:'read',chapter,revisit},sender)
+ const key=await env.positionKey(new URL(origin+next),'Series')
+ state[key]={through:4}
+ assert.equal((await bookmark(next)).through,4)
+ assert.equal((await bookmark(first)).key,undefined)
+ assert.equal((await read(next,true)).ok,true)
+ assert.equal(state[key].through,4)
+ assert.equal((await read(next)).ok,true)
+ assert.equal(state[key],undefined)
+ assert.equal((await read(first)).ok,false)
+ for(const change of [{frameId:1},{tab:{...sender.tab,incognito:true}},{url:'https://other.example'+first}]){
+   const from={...sender,...change}
+   assert.equal((await env.handle({kind:'bookmark',chapter:next,series:'Series'},from)).key,undefined)
+   assert.equal((await env.handle({kind:'read',chapter:next},from)).ok,false)
+ }
+ assert.deepEqual(saved.map(r=>[r.chapter,!!r.revisit]),[['10',true],['10',false]])
+})
+
 test('invalid chapter links cannot block the next completed read',async()=>{
  const saved=[],state={}
  const chrome={runtime:{getManifest:()=>({version:'test'}),onMessage:{addListener(){}}},
