@@ -1,7 +1,18 @@
 {
   "addons": {
     "reader@raphael-sensei.local": {
-      "updates": []
+      "updates": [
+        {
+          "version": "1.2.5",
+          "update_link": "https://raw.githubusercontent.com/ganeshprasadt1de/Raphael-Sensei/main/extension/Raphael-Sensei-1.2.5.xpi",
+          "update_hash": "sha256:19bb8aa3672ef255a74d791af00f0e056bf60febbf37f61979d557c8dada9f43",
+          "applications": {
+            "gecko": {
+              "strict_min_version": "140.0"
+            }
+          }
+        }
+      ]
     }
   }
 }
